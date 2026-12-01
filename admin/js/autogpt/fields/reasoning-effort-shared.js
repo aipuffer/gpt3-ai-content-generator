@@ -34,6 +34,10 @@
     return /^gpt-6\.1-sol(?:-\d{4}-\d{2}-\d{2})?$/.test(modelLower);
   }
 
+  function isGpt62(modelLower) {
+    return /^gpt-6\.2-(?:astra|sol)(?:-\d{4}-\d{2}-\d{2})?$/.test(modelLower);
+  }
+
   function isOpenAIReasoningModel(modelLower) {
     if (isChatVariantModel(modelLower)) {
       return false;
@@ -45,7 +49,7 @@
       modelLower.startsWith("o4");
     const isGpt5 = modelLower.includes("gpt-5");
 
-    return isOseries || isGpt5 || isGpt6Astra(modelLower) || isGpt61Sol(modelLower) || isGpt6SolOrLuna(modelLower);
+    return isOseries || isGpt5 || isGpt6Astra(modelLower) || isGpt61Sol(modelLower) || isGpt62(modelLower) || isGpt6SolOrLuna(modelLower);
   }
 
   function isPostGpt51(modelLower) {
@@ -89,7 +93,7 @@
   }
 
   function getReasoningRule(modelLower) {
-    if (isGpt61Sol(modelLower)) {
+    if (isGpt61Sol(modelLower) || isGpt62(modelLower)) {
       return {
         allowed: ["low", "medium", "high", "xhigh", "max"],
         defaultValue: "medium",

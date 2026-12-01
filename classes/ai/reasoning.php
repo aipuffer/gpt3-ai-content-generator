@@ -55,6 +55,28 @@ class AIPKit_OpenAI_Reasoning
         return (bool) preg_match('/^gpt-6\.1-sol(?:-\d{4}-\d{2}-\d{2})?$/', strtolower($model));
     }
 
+    private static function is_gpt_6_2(string $model): bool
+    {
+        return (bool) preg_match('/^gpt-6\.2-(?:astra|sol)(?:-\d{4}-\d{2}-\d{2})?$/', strtolower($model));
+    }
+
+    public static function requires_reasoning(string $model): bool
+    {
+        return self::is_gpt_6_astra($model) || self::is_gpt_6_1_sol($model) || self::is_gpt_6_2($model);
+    }
+
+    /**
+     * Future core GPT families use API defaults until their tuning is verified.
+     * Do not infer capabilities for custom model IDs, fine-tunes or other aliases.
+     */
+    private static function uses_conservative_defaults(string $model): bool
+    {
+        return preg_match('/^gpt-([0-9]+)(?:\.[0-9]+)?-(?:astra|sol|luna)(?:-\d{4}-\d{2}-\d{2})?$/', strtolower($model), $matches)
+            && (int) $matches[1] >= 6
+            && !self::requires_reasoning($model)
+            && !self::is_gpt_6_sol_or_luna($model);
+    }
+
     /**
      * Returns true if the model family supports reasoning controls.
      */
@@ -64,8 +86,7 @@ class AIPKit_OpenAI_Reasoning
         if (self::is_chat_variant($model_lower)) {
             return false;
         }
-        return self::is_gpt_6_astra($model_lower)
-            || self::is_gpt_6_1_sol($model_lower)
+        return self::requires_reasoning($model_lower)
             || self::is_gpt_6_sol_or_luna($model_lower)
             || strpos($model_lower, 'gpt-5') !== false
             || strpos($model_lower, 'o1') !== false
@@ -83,7 +104,7 @@ class AIPKit_OpenAI_Reasoning
     {
         $model_lower = strtolower($model);
 
-        if (self::supports_reasoning($model_lower)) {
+        if (self::supports_reasoning($model_lower) || self::uses_conservative_defaults($model_lower)) {
             return false;
         }
 
@@ -113,7 +134,7 @@ class AIPKit_OpenAI_Reasoning
         if ($effort === '') {
             return '';
         }
-        if ((self::is_gpt_6_astra($model_lower) || self::is_gpt_6_1_sol($model_lower)) && $effort === 'none') {
+        if (self::requires_reasoning($model_lower) && $effort === 'none') {
             $effort = 'low';
         }
 
@@ -139,12 +160,22 @@ class AIPKit_OpenAI_Reasoning
 
     /**
      * Apply model rules to the final payload, including direct REST overrides.
-     * Unknown OpenAI-compatible models keep their existing request contract.
+     * Unrecognized core GPT families use API defaults; custom compatible models retain their contract.
      */
     public static function normalize_payload_for_model(array $payload, string $model, bool $chat_completions = false): array
     {
-        $is_astra = self::is_gpt_6_astra($model);
-        $requires_reasoning = $is_astra || self::is_gpt_6_1_sol($model);
+        $requires_reasoning = self::requires_reasoning($model);
+        $conservative_defaults = self::uses_conservative_defaults($model);
+        if ($conservative_defaults) {
+            if ($chat_completions) {
+                unset($payload['reasoning_effort']);
+            } elseif (isset($payload['reasoning']) && is_array($payload['reasoning'])) {
+                unset($payload['reasoning']['effort']);
+                if (!$payload['reasoning']) {
+                    unset($payload['reasoning']);
+                }
+            }
+        }
         $is_gpt_6 = $requires_reasoning || self::is_gpt_6_sol_or_luna($model);
         if ($is_gpt_6 && $chat_completions) {
             if (array_key_exists('reasoning_effort', $payload)) {
@@ -168,7 +199,7 @@ class AIPKit_OpenAI_Reasoning
         }
 
         $effort = $chat_completions ? ($payload['reasoning_effort'] ?? '') : ($payload['reasoning']['effort'] ?? '');
-        $reasoning_active = $is_gpt_6 && ($requires_reasoning || $effort !== 'none');
+        $reasoning_active = $conservative_defaults || ($is_gpt_6 && ($requires_reasoning || $effort !== 'none'));
         if ($reasoning_active || (!$is_gpt_6 && !$chat_completions && !self::supports_sampling_controls($model))) {
             unset($payload['temperature'], $payload['top_p'], $payload['frequency_penalty'], $payload['presence_penalty']);
         }
@@ -207,7 +238,7 @@ class AIPKit_OpenAI_Reasoning
      */
     private static function get_reasoning_rule(string $model_lower): array
     {
-        if (self::is_gpt_6_1_sol($model_lower)) {
+        if (self::is_gpt_6_1_sol($model_lower) || self::is_gpt_6_2($model_lower)) {
             return [
                 'allowed' => ['low', 'medium', 'high', 'xhigh', 'max'],
                 'default' => 'medium',

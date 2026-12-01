@@ -4,7 +4,7 @@ Tags: mcp, chatgpt, claude, chatbot, ai
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 2.5.34
+Stable tag: 2.5.35
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -242,6 +242,9 @@ The free edition's original JavaScript and CSS, build tools and instructions are
 
 == Upgrade Notice ==
 
+= 2.5.35 =
+Fixes GPT-6.2 Sol and Astra compatibility and avoids unsupported tuning options for future core GPT models.
+
 = 2.5.34 =
 Confirm assistant setup with any successful website read and keep that confirmation after reloading.
 
@@ -337,6 +340,10 @@ Improves AI Puffer Cloud reconnection after reinstalling and preserves clearer c
 Fixes Content Writer settings reverting, provider model refresh issues, image defaults and history dimensions, and AI Forms feedback. Updates the feature and credit descriptions.
 
 == Changelog ==
+
+= 2.5.35 =
+* Fixed GPT-6.2 Sol and Astra requests failing because of unsupported sampling parameters.
+* Improved compatibility with future core GPT models by using API defaults for unverified tuning options.
 
 = 2.5.34 =
 * Improved assistant setup confirmation to recognize any successful website read, with clearer first-request guidance.
