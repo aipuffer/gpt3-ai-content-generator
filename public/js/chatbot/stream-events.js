@@ -4,11 +4,6 @@
 (function () {
     'use strict';
 
-    function storeConversationId(key, value) {
-        window[key] = value;
-        sessionStorage.setItem(key, value);
-    }
-
     function accumulateCitations(stateRef, incomingCitations) {
         const normalize = typeof window.aipkit_chatUI_normalizeCitations === 'function'
             ? window.aipkit_chatUI_normalizeCitations
@@ -52,7 +47,7 @@
             }
 
             if (config.provider === 'OpenAI' && config.enableOpenAIConversationState && startData.openai_response_id) {
-                storeConversationId('aipkit_current_openai_response_id', startData.openai_response_id);
+                window.aipkit_chatUI_getConversation(config).openaiResponseId = startData.openai_response_id;
             }
         } catch (e) {
             console.error(`[AIPKit Stream HandleMessageStart] Error parsing message_start data:`, event.data, e);
@@ -70,7 +65,7 @@
         try {
             const idData = JSON.parse(event.data);
             if (config.provider === 'OpenAI' && config.enableOpenAIConversationState && idData.id) {
-                storeConversationId('aipkit_current_openai_response_id', idData.id);
+                window.aipkit_chatUI_getConversation(config).openaiResponseId = idData.id;
             }
         } catch (e) {
             console.error(`[AIPKit Stream HandleOpenAIResponseId] Error parsing data:`, event.data, e);
@@ -87,7 +82,7 @@
         config.enableGoogleConversationState &&
         idData.id
       ) {
-        storeConversationId('aipkit_current_google_interaction_id', idData.id);
+        window.aipkit_chatUI_getConversation(config).googleInteractionId = idData.id;
       }
     } catch (error) {
       console.error(

@@ -33,11 +33,22 @@ class AIPKit_AI_Caller
     private bool $stop_after_refusal;
     private ?WP_Error $batch_error = null;
     private string $request_module;
+    private int $request_timeout = 0;
+    private float $request_deadline = 0;
+    private $before_request = null;
 
     public function __construct(bool $stop_after_refusal = false, string $request_module = '')
     {
         $this->stop_after_refusal = $stop_after_refusal;
         $this->request_module = $request_module;
+    }
+
+    /** Scope longer generation calls to one handler, with a shared wall-clock budget. */
+    public function set_request_limits(int $timeout_seconds, int $budget_seconds, ?callable $before_request = null): void
+    {
+        $this->request_timeout = max(1, $timeout_seconds);
+        $this->request_deadline = microtime(true) + max(1, $budget_seconds);
+        $this->before_request = $before_request;
     }
 
     public function get_batch_error(): ?WP_Error
@@ -241,6 +252,22 @@ class AIPKit_AI_Caller
             $headers['anthropic-beta'] = 'files-api-2025-04-14';
         }
         $options = $strategy->get_request_options('chat');
+
+        if ($this->before_request) {
+            $check = ($this->before_request)();
+            if (is_wp_error($check)) {
+                $check->add_data(array_merge((array) $check->get_error_data(), ['stop_batch' => true]));
+                return $check;
+            }
+        }
+        if ($this->request_timeout > 0) {
+            $remaining = $this->request_deadline - microtime(true);
+            if ($remaining < 1) {
+                return new WP_Error('generation_time_limit', __('Generation reached its time limit. The batch has been paused.', 'gpt3-ai-content-generator'), ['status' => 504, 'stop_batch' => true]);
+            }
+            // Cloud retains its own upstream deadline; direct providers get the writer's longer window.
+            $options['timeout'] = min($remaining, (float) ($provider === 'AIPufferCloud' ? $options['timeout'] : $this->request_timeout));
+        }
 
         $response = AIPKit_HTTP_Request::request(
             $url,

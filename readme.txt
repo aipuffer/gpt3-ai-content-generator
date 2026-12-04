@@ -4,7 +4,7 @@ Tags: mcp, chatgpt, claude, chatbot, ai
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 2.5.35
+Stable tag: 2.5.36
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -242,6 +242,9 @@ The free edition's original JavaScript and CSS, build tools and instructions are
 
 == Upgrade Notice ==
 
+= 2.5.36 =
+Fixes chatbot memory isolation, knowledge search and source counts, WooCommerce product context, and Content Writer batch timeouts and cancellation.
+
 = 2.5.35 =
 Fixes GPT-6.2 Sol and Astra compatibility and avoids unsupported tuning options for future core GPT models.
 
@@ -340,6 +343,13 @@ Improves AI Puffer Cloud reconnection after reinstalling and preserves clearer c
 Fixes Content Writer settings reverting, provider model refresh issues, image defaults and history dimensions, and AI Forms feedback. Updates the feature and credit descriptions.
 
 == Changelog ==
+
+= 2.5.36 =
+* Fixed knowledge search delays, incomplete source counts and misleading loading messages.
+* Reduced repeated OpenAI instructions in chatbot conversation history.
+* Improved WooCommerce product context and preserved product links and content boundaries when learning websites.
+* Fixed chatbot memory carrying between bots or reappearing after starting a new conversation.
+* Fixed premature Content Writer batch timeouts during slow AI responses and improved cancellation of stopped batches.
 
 = 2.5.35 =
 * Fixed GPT-6.2 Sol and Astra requests failing because of unsupported sampling parameters.

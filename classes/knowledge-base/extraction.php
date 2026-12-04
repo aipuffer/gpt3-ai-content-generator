@@ -201,7 +201,15 @@ final class AIPKit_Knowledge_Content_Extractor
         }
 
         $content = self::strip_shortcode_tags_preserve_content($content);
-        $content = wp_strip_all_tags($content, true);
+        // Keep a product heading separate from its neighbour's price, and retain
+        // the actual destination instead of leaving an unlinked label behind.
+        $content = preg_replace_callback('/<a\b[^>]*href=["\']([^"\']+)["\'][^>]*>(.*?)<\/a>/is', static function ($match) {
+            $url = html_entity_decode($match[1], ENT_QUOTES | ENT_HTML5, 'UTF-8');
+            $label = wp_strip_all_tags($match[2]);
+            return preg_match('~^https?://~i', $url) ? $label . ' (' . esc_url_raw($url, ['http', 'https']) . ')' : $label;
+        }, $content);
+        $content = preg_replace('/<\/?(?:h[1-6]|p|div|section|article|li|tr|table|ul|ol|br)\b[^>]*>/i', "\n", $content);
+        $content = wp_strip_all_tags($content, false);
         $content = self::strip_shortcode_tags_preserve_content($content);
 
         return self::normalize_text($content);
@@ -453,7 +461,7 @@ final class AIPKit_Knowledge_Content_Extractor
 
         $best_content = '';
         foreach ($candidate_nodes as $candidate_node) {
-            $candidate_content = self::normalize_text((string) $candidate_node->textContent);
+            $candidate_content = self::normalize_fragment((string) $document->saveHTML($candidate_node));
             if (self::string_length($candidate_content) > self::string_length($best_content)) {
                 $best_content = $candidate_content;
             }
@@ -477,7 +485,7 @@ final class AIPKit_Knowledge_Content_Extractor
                 ' ',
                 (string) $candidate_html
             );
-            $candidate_content = self::normalize_text(wp_strip_all_tags((string) $candidate_html, true));
+            $candidate_content = self::normalize_fragment((string) $candidate_html);
             if (self::string_length($candidate_content) > self::string_length($best_content)) {
                 $best_content = $candidate_content;
             }
@@ -530,7 +538,9 @@ final class AIPKit_Knowledge_Content_Extractor
     private static function normalize_text(string $content): string
     {
         $content = html_entity_decode($content, ENT_QUOTES | ENT_HTML5, 'UTF-8');
-        $normalized = preg_replace('/\s+/u', ' ', $content);
+        $normalized = preg_replace('/[^\S\n]+/u', ' ', str_replace(["\r\n", "\r"], "\n", $content));
+        $normalized = preg_replace('/ *\n */u', "\n", $normalized);
+        $normalized = preg_replace('/\n{3,}/', "\n\n", $normalized);
 
         return trim(is_string($normalized) ? $normalized : $content);
     }

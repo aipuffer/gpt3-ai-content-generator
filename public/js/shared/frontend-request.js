@@ -66,32 +66,33 @@
       if (config.botId) formData.append("bot_id", config.botId);
       if (window.aipkit_guest_uuid)
         formData.append("session_id", window.aipkit_guest_uuid);
-      if (window.aipkit_current_conversation_uuid)
+      const conversation = window.aipkit_chatUI_getConversation?.(config);
+      if (conversation?.conversationUUID)
         formData.append(
           "conversation_uuid",
-          window.aipkit_current_conversation_uuid
+          conversation.conversationUUID
         );
-      if (window.aipkit_current_post_id) {
-        formData.append("post_id", window.aipkit_current_post_id);
+      if (config.postId) {
+        formData.append("post_id", config.postId);
       }
       if (
         config.provider === "OpenAI" &&
         config.enableOpenAIConversationState &&
-        window.aipkit_current_openai_response_id
+        conversation?.openaiResponseId
       ) {
         formData.append(
           "previous_openai_response_id",
-          window.aipkit_current_openai_response_id
+          conversation?.openaiResponseId
         );
       }
       if (
         config.provider === "Google" &&
         config.enableGoogleConversationState &&
-        window.aipkit_current_google_interaction_id
+        conversation?.googleInteractionId
       ) {
         formData.append(
           "previous_google_interaction_id",
-          window.aipkit_current_google_interaction_id
+          conversation?.googleInteractionId
         );
       }
       if (data.frontend_web_search_active === true) {

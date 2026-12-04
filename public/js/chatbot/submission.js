@@ -14,12 +14,12 @@
     }
   }
 
-  function hasActiveFileContext() {
-    return window.aipkit_active_file_context_data &&
-      typeof window.aipkit_active_file_context_data === "object" &&
-      window.aipkit_active_file_context_data !== null &&
-      Object.keys(window.aipkit_active_file_context_data).length > 0 &&
-      window.aipkit_active_file_context_data.provider;
+  function hasActiveFileContext(config) {
+    return window.aipkit_chatUI_getConversation(config).fileContext &&
+      typeof window.aipkit_chatUI_getConversation(config).fileContext === "object" &&
+      window.aipkit_chatUI_getConversation(config).fileContext !== null &&
+      Object.keys(window.aipkit_chatUI_getConversation(config).fileContext).length > 0 &&
+      window.aipkit_chatUI_getConversation(config).fileContext.provider;
   }
 
   /**
@@ -54,10 +54,10 @@
 
     let activeFileContext = null;
     if (
-      hasActiveFileContext()
+      hasActiveFileContext(config)
     ) {
       // Check for required fields based on provider
-      const contextData = window.aipkit_active_file_context_data;
+      const contextData = window.aipkit_chatUI_getConversation(config).fileContext;
       const isValidContext =
         typeof window.aipkit_chatUI_isValidFileContext === "function"
           ? window.aipkit_chatUI_isValidFileContext(contextData)
@@ -78,10 +78,10 @@
             typeof window.aipkit_chatUI_removeStoredFileContext === "function"
           ) {
             window.aipkit_chatUI_removeStoredFileContext(
-              window.aipkit_current_conversation_uuid
+              window.aipkit_chatUI_getConversation(config).conversationUUID
             );
           }
-          window.aipkit_chatUI_clearFileContext();
+          window.aipkit_chatUI_clearFileContext(config);
         }
       }
     }
@@ -158,18 +158,18 @@
 
     let wasNewConversation = false;
     if (
-      window.aipkit_is_fresh_session ||
-      !window.aipkit_current_conversation_uuid
+      window.aipkit_chatUI_getConversation(config).isFreshSession ||
+      !window.aipkit_chatUI_getConversation(config).conversationUUID
     ) {
       if (typeof window.aipkit_regenerateConversationUUID === "function") {
-        if (!window.aipkit_current_conversation_uuid) {
-          window.aipkit_regenerateConversationUUID();
+        if (!window.aipkit_chatUI_getConversation(config).conversationUUID) {
+          window.aipkit_regenerateConversationUUID(config);
           // Re-capture activeFileContext AFTER UUID regeneration for a new chat,
           // especially if a file was just uploaded and `sendMessageAction` is called immediately.
           if (
-            hasActiveFileContext()
+            hasActiveFileContext(config)
           ) {
-            activeFileContext = { ...window.aipkit_active_file_context_data };
+            activeFileContext = { ...window.aipkit_chatUI_getConversation(config).fileContext };
           }
         }
       }
@@ -203,7 +203,7 @@
     }
 
     if (wasNewConversation) {
-      window.aipkit_is_fresh_session = false;
+      window.aipkit_chatUI_getConversation(config).isFreshSession = false;
     }
 
     if (typeof window.aipkit_ensureMarkdownParser === "function") {
@@ -241,13 +241,13 @@
 
     const submission = {};
     submissions.set(state, submission);
-    const conversation = window.aipkit_current_conversation_uuid;
+    const conversation = window.aipkit_chatUI_getConversation(config).conversationUUID;
     const record = window.aipkitChatInstances?.[container.id];
     let streamRef;
     const isCurrent = () => submissions.get(state) === submission && state.isSending &&
       container.isConnected !== false && messagesEl.isConnected !== false &&
       container.contains?.(messagesEl) !== false &&
-      window.aipkit_current_conversation_uuid === conversation &&
+      window.aipkit_chatUI_getConversation(config).conversationUUID === conversation &&
       window.aipkitChatInstances?.[container.id] === record &&
       (!streamRef || state.activeEventSourceRef === streamRef);
     const terminal = (callback, ...args) => {
@@ -294,7 +294,7 @@
           setInputControlsDisabled(elements, config.requireConsentCompliance && !state.consentGiven);
           state.buttonState = actions.setButtonStateAction("send", false, state);
           if (!submissions.has(state) && container.isConnected !== false &&
-              window.aipkit_current_conversation_uuid === conversation &&
+              window.aipkit_chatUI_getConversation(config).conversationUUID === conversation &&
               window.aipkitChatInstances?.[container.id] === record &&
               (!config.requireConsentCompliance || state.consentGiven)) actions.focusInputAction();
         });

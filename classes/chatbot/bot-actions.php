@@ -3374,8 +3374,20 @@ class ChatbotAjaxHandler extends BaseAjaxHandler
         require_once WPAICG_PLUGIN_DIR . 'classes/knowledge-base/file-source-groups.php';
         $raw_table = $table_name;
         $file_group_key = \WPAICG\KnowledgeBase\FileSourceGroups::key_sql();
-        // Select current post attempts before filtering, and keep each file upload together.
-        $table_name = "(SELECT source.* FROM {$raw_table} source INNER JOIN (SELECT MAX(id) AS source_id FROM {$raw_table} GROUP BY {$file_group_key}) file_groups ON source.id = file_groups.source_id) sources";
+        // Scope before grouping. Search file chunks once during grouping, not via a
+        // correlated full-history subquery for every result and summary row.
+        $store_placeholders = implode(',', array_fill(0, count($store_ids), '%s'));
+        $scope_sql = "provider = %s AND vector_store_id IN ($store_placeholders)";
+        $scope_params = array_merge([$provider_label], $store_ids);
+        $chunk_match_sql = '0';
+        $group_params = [];
+        if ($search !== '') {
+            $chunk_match_sql = "MAX(CASE WHEN COALESCE(batch_id, '') <> '' AND provider IN ('Local','Pinecone','Qdrant','Chroma') AND LEFT(message, 26) = 'File chunk embedded (chunk ' AND indexed_content LIKE %s THEN 1 ELSE 0 END)";
+            $group_params[] = '%' . $wpdb->esc_like($search) . '%';
+        }
+        $group_sql = "SELECT MAX(id) AS source_id, {$chunk_match_sql} AS chunk_match FROM {$raw_table} WHERE {$scope_sql} GROUP BY {$file_group_key}";
+        $group_query_params = array_merge($group_params, $scope_params);
+        $table_name = "(SELECT source.*, file_groups.chunk_match FROM {$raw_table} source INNER JOIN ({$group_sql}) file_groups ON source.id = file_groups.source_id) sources";
 
         // Each status and kind is one condition, shared by the list filters and the summary counts.
         $status_clause = static function (string $status): array {
@@ -3444,11 +3456,29 @@ class ChatbotAjaxHandler extends BaseAjaxHandler
         $where_clauses[] = "vector_store_id IN ($store_placeholders)";
         $params = array_merge($params, $store_ids);
 
-        if ($search) {
+        if ($search !== '') {
             $like = '%' . $wpdb->esc_like($search) . '%';
             $where_clauses[] = '(message LIKE %s OR post_title LIKE %s OR file_id LIKE %s OR vector_store_name LIKE %s OR indexed_content LIKE %s)';
-            $where_clauses[count($where_clauses) - 1] = '(' . $where_clauses[count($where_clauses) - 1] . " OR {$file_group_key} IN (SELECT {$file_group_key} FROM {$raw_table} WHERE indexed_content LIKE %s))";
-            $params = array_merge($params, array_fill(0, 6, $like));
+            $where_clauses[count($where_clauses) - 1] = '(' . $where_clauses[count($where_clauses) - 1] . ' OR chunk_match = 1)';
+            $params = array_merge($params, array_fill(0, 5, $like));
+        }
+
+        // The card needs totals, not every document body or a capped page walk.
+        // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Checked above.
+        $inventory_only = isset($_POST['inventory_only']) && sanitize_text_field(wp_unslash($_POST['inventory_only'])) === '1';
+        if ($inventory_only) {
+            [$site_sql, $site_params] = $kind_clause('site');
+            [$file_sql, $file_params] = $kind_clause('file');
+            $kind_sql = "CASE WHEN {$site_sql} THEN 'website' WHEN {$file_sql} THEN 'files' WHEN TRIM(indexed_content) REGEXP '^(<[^>]+>|[[:space:]])*Q[[:space:]]*:' AND indexed_content REGEXP 'A[[:space:]]*:' THEN 'qa' ELSE 'text' END";
+            $where_sql = implode(' AND ', $where_clauses);
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Scoped aggregate; values prepared below.
+            $rows = $wpdb->get_results($wpdb->prepare("SELECT {$kind_sql} AS kind, status, COUNT(*) AS count, MAX(timestamp) AS latest, BIT_XOR(CASE WHEN status = 'failed' THEN CRC32(CONCAT(id, ':', timestamp, ':', COALESCE(message, ''))) ELSE 0 END) AS revision FROM {$table_name} WHERE {$where_sql} GROUP BY kind, status", ...array_merge($site_params, $file_params, $group_query_params, $params)), ARRAY_A);
+            if ($wpdb->last_error) {
+                wp_send_json_error(['message' => __('Could not load the selected knowledge storage.', 'gpt3-ai-content-generator')], 500);
+                return;
+            }
+            wp_send_json_success(['inventory' => $rows ?: []]);
+            return;
         }
 
         // What it knows: counts by kind and status for this search, whatever the list shows.
@@ -3472,7 +3502,7 @@ class ChatbotAjaxHandler extends BaseAjaxHandler
             $columns[] = "BIT_XOR(CASE WHEN status = 'failed' THEN CRC32(CONCAT(id, ':', timestamp, ':', COALESCE(message, ''))) ELSE 0 END) AS failure_revision";
             $summary_where_sql = implode(' AND ', $where_clauses);
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table_name, columns and WHERE clause are internal and scalar values are prepared below.
-            $counts = (array) $wpdb->get_row($wpdb->prepare('SELECT ' . implode(', ', $columns) . " FROM {$table_name} WHERE {$summary_where_sql}", ...array_merge($column_params, $params)), ARRAY_A);
+            $counts = (array) $wpdb->get_row($wpdb->prepare('SELECT ' . implode(', ', $columns) . " FROM {$table_name} WHERE {$summary_where_sql}", ...array_merge($column_params, $group_query_params, $params)), ARRAY_A);
             $failure_revision = (string) ($counts['failure_revision'] ?? '0');
             $summary = [];
             $index = 0;
@@ -3506,12 +3536,12 @@ class ChatbotAjaxHandler extends BaseAjaxHandler
         $total_logs = null;
         if ($include_total && !$cursor_mode) {
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table_name and assembled WHERE clause are internal and scalar values are prepared below.
-            $total_logs = (int) $wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM {$table_name} WHERE {$where_sql}", ...$params));
+            $total_logs = (int) $wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM {$table_name} WHERE {$where_sql}", ...array_merge($group_query_params, $params)));
         }
 
         $query_limit = ($include_total && !$cursor_mode) ? $per_page : $per_page + 1;
         $query_offset = $cursor_mode ? 0 : $offset;
-        $logs_params = array_merge($params, [$query_limit, $query_offset]);
+        $logs_params = array_merge($group_query_params, $params, [$query_limit, $query_offset]);
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table_name and assembled WHERE clause are internal and scalar values are prepared below.
         $logs = $wpdb->get_results($wpdb->prepare("SELECT id, timestamp, provider, status, message, indexed_content, post_id, post_title, file_id, batch_id, embedding_provider, embedding_model, vector_store_id, vector_store_name FROM {$table_name} WHERE {$where_sql} ORDER BY timestamp DESC, id DESC LIMIT %d OFFSET %d", ...$logs_params), ARRAY_A);
         $has_more = (!$include_total || $cursor_mode) && count((array) $logs) > $per_page;

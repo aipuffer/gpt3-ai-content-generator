@@ -1060,24 +1060,16 @@ function format_chat_logic_for_payload_formatter(
         if ($last_message && $last_message['role'] === 'user') {
             $input_array[] = ['role' => 'user', 'content' => trim($last_message['content'])];
         } else {
-            if (empty($instructions)) {
+            if ($instructions === '') {
                 $input_array[] = ['role' => 'system', 'content' => 'Continue the conversation.'];
             }
         }
-        if (!empty($instructions)) {
-            if (empty($input_array) || $input_array[0]['role'] !== 'system') {
-                array_unshift($input_array, ['role' => 'system', 'content' => $instructions]);
-            }
-        }
     } else {
-        if (!empty($instructions)) {
-            $input_array[] = ['role' => 'system', 'content' => $instructions];
-        }
         foreach ($history as $msg) {
             $role = ($msg['role'] === 'bot') ? 'assistant' : $msg['role'];
             $content = isset($msg['content']) ? trim($msg['content']) : '';
             if ($content !== '' && in_array($role, ['system', 'user', 'assistant'], true)) {
-                if ($role === 'system' && !empty($instructions)) {
+                if ($role === 'system' && $instructions !== '') {
                     continue;
                 }
                 $input_array[] = ['role' => $role, 'content' => $content];
@@ -1142,6 +1134,10 @@ function format_chat_logic_for_payload_formatter(
         'input' => $input_array,
     ];
 
+    if ($instructions !== '') {
+        $body_data['instructions'] = $instructions;
+    }
+
     $body_data = apply_responses_options_logic_for_payload_formatter($body_data, $ai_params, $use_openai_conversation_state, $previous_response_id);
 
     if (isset($ai_params['reasoning']) && is_array($ai_params['reasoning'])) {
@@ -1198,25 +1194,17 @@ function format_sse_logic_for_payload_formatter(
         if ($last_message && $last_message['role'] === 'user') {
             $input_array[] = ['role' => 'user', 'content' => trim($last_message['content'])];
         } else {
-            if (empty($instructions_text)) {
+            if ($instructions_text === '') {
                 $input_array[] = ['role' => 'system', 'content' => 'Continue the conversation.'];
             }
         }
-        if (!empty($instructions_text)) {
-            if (empty($input_array) || $input_array[0]['role'] !== 'system') {
-                array_unshift($input_array, ['role' => 'system', 'content' => $instructions_text]);
-            }
-        }
     } else {
-        if (!empty($instructions_text)) {
-            $input_array[] = ['role' => 'system', 'content' => $instructions_text];
-        }
         foreach ($messages as $msg) {
             $role = $msg['role'] ?? 'user';
             $content = isset($msg['content']) ? trim($msg['content']) : '';
             $api_role = ($role === 'bot') ? 'assistant' : $role;
             if ($content !== '' && in_array($api_role, ['system', 'assistant', 'user'], true)) {
-                if ($api_role === 'system' && !empty($instructions_text)) {
+                if ($api_role === 'system' && $instructions_text !== '') {
                     continue;
                 }
                 $input_array[] = ['role' => $api_role, 'content' => $content];
@@ -1273,6 +1261,10 @@ function format_sse_logic_for_payload_formatter(
         'input'    => $input_array,
         'stream'   => true,
     ];
+
+    if ($instructions_text !== '') {
+        $body_data['instructions'] = $instructions_text;
+    }
 
     $body_data = apply_responses_options_logic_for_payload_formatter($body_data, $ai_params, $use_openai_conversation_state, $previous_response_id);
 
@@ -1943,21 +1935,20 @@ function prepare_parameters_and_history_logic(
     $ai_params['use_openai_conversation_state'] = ($bot_settings['openai_conversation_state_enabled'] ?? '0') === '1';
 
     if ($ai_params['use_openai_conversation_state']) {
-        $actual_previous_response_id_to_use = null;
-        if (!empty($frontend_previous_openai_response_id)) {
-            $actual_previous_response_id_to_use = $frontend_previous_openai_response_id;
-        } elseif (!empty($history)) {
-            $last_bot_msg_with_id = null;
-            for ($i = count($history) - 1; $i >= 0; $i--) {
-                if (($history[$i]['role'] === 'bot' || $history[$i]['role'] === 'assistant') && !empty($history[$i]['openai_response_id'])) {
-                    $last_bot_msg_with_id = $history[$i]['openai_response_id'];
-                    break;
-                }
-            }
-            if ($last_bot_msg_with_id) {
-                $actual_previous_response_id_to_use = $last_bot_msg_with_id;
+        // History was loaded for this visitor, bot and conversation. Browser IDs alone
+        // cannot establish ownership (including IDs left by older plugin versions).
+        $last_bot_msg_with_id = null;
+        for ($i = count($history) - 1; $i >= 0; $i--) {
+            if (in_array($history[$i]['role'] ?? '', ['bot', 'assistant'], true) && !empty($history[$i]['openai_response_id'])) {
+                $last_bot_msg_with_id = $history[$i]['openai_response_id'];
+                break;
             }
         }
+        $actual_previous_response_id_to_use = $last_bot_msg_with_id;
+        if ($frontend_previous_openai_response_id && $last_bot_msg_with_id && hash_equals($last_bot_msg_with_id, $frontend_previous_openai_response_id)) {
+            $actual_previous_response_id_to_use = $frontend_previous_openai_response_id;
+        }
+        unset($ai_params['previous_response_id']);
 
         if ($actual_previous_response_id_to_use) {
             $ai_params['previous_response_id'] = $actual_previous_response_id_to_use;

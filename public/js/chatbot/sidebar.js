@@ -360,8 +360,8 @@
       item.appendChild(spinner);
 
       if (
-        window.aipkit_current_conversation_uuid &&
-        conversationId === window.aipkit_current_conversation_uuid
+        window.aipkit_chatUI_getConversation(config).conversationUUID &&
+        conversationId === window.aipkit_chatUI_getConversation(config).conversationUUID
       ) {
         item.classList.add("aipkit_active");
       }
@@ -715,7 +715,7 @@
                 setTimeout(removeItem, 350); // Fallback if transitionend does not fire
 
                 // If the deleted conversation was the active one, clear the main chat
-                if (window.aipkit_current_conversation_uuid === conversationUUID) {
+                if (window.aipkit_chatUI_getConversation(config).conversationUUID === conversationUUID) {
                     if (typeof actions.clearChatAction === 'function') {
                         actions.clearChatAction();
                     } else {
@@ -804,18 +804,12 @@
       startersContainer.classList.remove("aipkit_starters_ready");
     }
 
-    sessionStorage.setItem(
-      "aipkit_current_conversation_uuid",
-      conversationUUID
-    );
-    window.aipkit_current_conversation_uuid = conversationUUID;
-    window.aipkit_is_fresh_session = false;
-    window.aipkit_current_openai_response_id = null; // Reset for loaded conversation
-    sessionStorage.removeItem("aipkit_current_openai_response_id"); // Reset for loaded conversation
-    window.aipkit_current_google_interaction_id = null;
-    sessionStorage.removeItem("aipkit_current_google_interaction_id");
-
-    window.aipkit_chatUI_restoreFileContextForConversation(conversationUUID, {
+    window.aipkit_chatUI_resetConversation(config, conversationUUID);
+    const load = {};
+    stateRef.historyLoad = load;
+    const isCurrent = () => stateRef.historyLoad === load && messagesEl?.isConnected !== false
+      && window.aipkit_chatUI_getConversation(config).conversationUUID === conversationUUID;
+    window.aipkit_chatUI_restoreFileContextForConversation(conversationUUID, config, {
       invalidLogPrefix: `AIPKit Sidebar (${botId})`,
       errorMessage: "AIPKit Sidebar: Error handling localStorage for file context:",
     });
@@ -840,6 +834,7 @@
     window
       .aipkit_frontendApiRequest("aipkit_get_conversation_history", {}, config)
       .then((data) => {
+        if (!isCurrent()) return;
         messagesEl.innerHTML = "";
         const history = data.history || [];
 
@@ -937,19 +932,11 @@
             }
           });
           if (lastBotOpenAIResponseId) {
-            window.aipkit_current_openai_response_id = lastBotOpenAIResponseId;
-            sessionStorage.setItem(
-              "aipkit_current_openai_response_id",
-              lastBotOpenAIResponseId
-            );
+            window.aipkit_chatUI_getConversation(config).openaiResponseId = lastBotOpenAIResponseId;
           }
           if (lastBotGoogleInteractionId) {
-            window.aipkit_current_google_interaction_id =
+            window.aipkit_chatUI_getConversation(config).googleInteractionId =
               lastBotGoogleInteractionId;
-            sessionStorage.setItem(
-              "aipkit_current_google_interaction_id",
-              lastBotGoogleInteractionId
-            );
           }
 
           if (typeof window.aipkit_chatUI_scrollToBottom === "function") {
@@ -995,6 +982,7 @@
         }
       })
       .catch((error) => {
+        if (!isCurrent()) return;
         renderMessageState(
           `${config.text?.historyLoadErrorPrefix || "Error loading history"}: ${
             error.message || "Unknown error"

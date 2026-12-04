@@ -692,15 +692,15 @@
      *  - {object} config: The chatbot configuration.
      *  - {object} state: The chat instance's state.
      */
-    function createSpeechWork(elements, state, cleanup) {
+    function createSpeechWork(elements, config, state, cleanup) {
         const previous = state.speechWork;
         previous?.cancel();
-        const conversation = window.aipkit_current_conversation_uuid;
+        const conversation = window.aipkit_chatUI_getConversation(config).conversationUUID;
         const controller = window.AbortController ? new window.AbortController() : null;
         const work = {
             signal: controller?.signal,
             current: () => state.speechWork === work && elements.inputField?.isConnected !== false
-                && conversation === window.aipkit_current_conversation_uuid,
+                && conversation === window.aipkit_chatUI_getConversation(config).conversationUUID,
             cancel: () => {
                 if (state.speechWork !== work) return;
                 controller?.abort();
@@ -814,7 +814,7 @@
 
         // Retire only this instance's recording before owning its transcription.
         state.speechWork = null;
-        work = createSpeechWork(elements, state, finishTranscription);
+        work = createSpeechWork(elements, config, state, finishTranscription);
         // Direct multipart upload (avoid large Base64 payload blocked by some security plugins like WordFence)
         state.isTranscribing = true;
         if (inputWrapper) {
@@ -1190,7 +1190,7 @@
       return false;
     }
 
-    const work = createSpeechWork(elements, state, () => resetVoiceInputState(true));
+    const work = createSpeechWork(elements, config, state, () => resetVoiceInputState(true));
     sharedSttState.activeVoiceInputButton = voiceInputButton;
     window.aipkit_setRecordingCallbacks(
       () => {

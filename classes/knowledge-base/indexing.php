@@ -428,6 +428,8 @@ abstract class AIPKit_Vector_Post_Processor_Base
             if ($post->post_type === 'product' && class_exists('WooCommerce')) {
                 $product = wc_get_product($post_id);
                 if ($product) {
+                    $image_url = wp_get_attachment_image_url($product->get_image_id(), 'full');
+                    if ($image_url) $metadata_header .= "Product Image URL: " . esc_url_raw($image_url) . "\n";
                     if ($product->get_sku()) $metadata_header .= "SKU: " . $product->get_sku() . "\n";
                     $price_html = $product->get_price_html(); if ($price_html) $metadata_header .= "Price: " . html_entity_decode(wp_strip_all_tags($price_html)) . "\n";
                     $metadata_header .= "Stock Status: " . ucfirst($product->get_stock_status()) . "\n";

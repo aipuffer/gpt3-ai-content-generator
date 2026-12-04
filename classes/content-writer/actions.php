@@ -243,7 +243,7 @@ abstract class AIPKit_Content_Writer_Base_Ajax_Action extends BaseDashboardAjaxH
      *
      * @return true|WP_Error
      */
-    protected function validate_content_writer_batch_run_request()
+    public function validate_content_writer_batch_run_request(bool $refresh = false)
     {
         // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Callers verify the Content Writer nonce before invoking this method.
         $token = isset($_POST['batch_run_token']) ? sanitize_text_field(wp_unslash($_POST['batch_run_token'])) : '';
@@ -251,7 +251,15 @@ abstract class AIPKit_Content_Writer_Base_Ajax_Action extends BaseDashboardAjaxH
             return true;
         }
 
-        $payload = get_transient($this->get_content_writer_batch_run_transient_key($token));
+        $key = $this->get_content_writer_batch_run_transient_key($token);
+        if ($refresh && !wp_using_ext_object_cache()) {
+            // A concurrent Stop request may have changed these while generation was waiting.
+            wp_cache_delete('_transient_' . $key, 'options');
+            wp_cache_delete('_transient_timeout_' . $key, 'options');
+        }
+        $payload = $refresh && wp_using_ext_object_cache()
+            ? wp_cache_get($key, 'transient', true)
+            : get_transient($key);
         if (!is_array($payload)) {
             return new WP_Error('expired_batch_run', __('The batch session expired. Please start the batch again.', 'gpt3-ai-content-generator'), ['status' => 409]);
         }
@@ -1164,6 +1172,11 @@ function handle_success_response_logic(AIPKit_Content_Writer_Standard_Generation
                 ]));
             }
         }
+    }
+    $batch_run_check = $handler->validate_content_writer_batch_run_request(true);
+    if (is_wp_error($batch_run_check)) {
+        $handler->send_wp_error($batch_run_check);
+        return;
     }
     if (class_exists(AIPKit_Event_Webhooks::class) && !empty($content)) {
         $actor_user_id = get_current_user_id();
@@ -2481,6 +2494,9 @@ class AIPKit_Content_Writer_Init_Stream_Action extends AIPKit_Content_Writer_Bas
  */
 class AIPKit_Content_Writer_Standard_Generation_Action extends AIPKit_Content_Writer_Base_Ajax_Action
 {
+    public const GENERATION_TIMEOUT_SECONDS = 300;
+    public const GENERATION_BUDGET_SECONDS = 600;
+
     /**
      * Handles the AJAX request for standard content generation using the shared validation and response helpers.
      */
@@ -2502,15 +2518,20 @@ class AIPKit_Content_Writer_Standard_Generation_Action extends AIPKit_Content_Wr
             return;
         }
 
-        $this->maybe_extend_execution_limits(300);
-
-        Shared\maybe_update_gsheets_row_status_logic($validated_params, 'Queued on');
+        // Includes optional keyword, excerpt, tags and description calls in this request.
+        $this->maybe_extend_execution_limits(self::GENERATION_BUDGET_SECONDS + 60);
 
         // 2. Check for required dependencies (AI Caller, Logger)
         if (!$this->ai_caller) {
             $this->send_wp_error(new WP_Error('ai_caller_missing', __('AI processing component is unavailable.', 'gpt3-ai-content-generator')), 500);
             return;
         }
+        $this->ai_caller->set_request_limits(
+            self::GENERATION_TIMEOUT_SECONDS,
+            self::GENERATION_BUDGET_SECONDS,
+            function () { return $this->validate_content_writer_batch_run_request(true); }
+        );
+        Shared\maybe_update_gsheets_row_status_logic($validated_params, 'Queued on');
 
         $resolved_keyword_params = Shared\resolve_smart_seo_keywords_logic(
             $validated_params,
@@ -2555,7 +2576,7 @@ class AIPKit_Content_Writer_Standard_Generation_Action extends AIPKit_Content_Wr
             $validated_params
         );
 
-        $batch_run_check = $this->validate_content_writer_batch_run_request();
+        $batch_run_check = $this->validate_content_writer_batch_run_request(true);
         if (is_wp_error($batch_run_check)) {
             $this->send_wp_error($batch_run_check);
             return;

@@ -124,10 +124,10 @@
 
       let finalActiveFileContext = activeFileContext;
       // Attempt to load from localStorage if not passed directly AND a conversation exists
-      if (!finalActiveFileContext && window.aipkit_current_conversation_uuid) {
+      if (!finalActiveFileContext && window.aipkit_chatUI_getConversation(config).conversationUUID) {
         try {
           const storedContextJson = localStorage.getItem(
-            `aipkit_file_context_${window.aipkit_current_conversation_uuid}`
+            `aipkit_file_context_${window.aipkit_chatUI_getConversation(config).conversationUUID}`
           );
           if (storedContextJson) {
             finalActiveFileContext = JSON.parse(storedContextJson);

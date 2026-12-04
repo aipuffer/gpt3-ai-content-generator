@@ -1,40 +1,11 @@
 /**
  * Chatbot page initialization and dynamic container discovery.
- * Restores shared conversation state, prepares required features and delegates UI to instance.js.
+ * Restores bot-scoped conversation state, prepares required features and delegates UI to instance.js.
  */
 
 (function () {
   // IIFE to avoid global scope pollution
   "use strict";
-
-  window.aipkit_current_conversation_uuid = null;
-  window.aipkit_is_fresh_session = true;
-  window.aipkit_current_post_id = 0;
-  window.aipkit_current_openai_response_id = null;
-  window.aipkit_current_google_interaction_id = null;
-  window.aipkit_active_file_context_provider = null;
-  window.aipkit_active_file_context_data = null;
-
-  window.aipkit_regenerateConversationUUID = function () {
-    const newUUID = ([1e7] + -1e3 + -4e3 + -8e3 + -1e11).replace(
-      /[018]/g,
-      (c) =>
-        (
-          c ^
-          (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (c / 4)))
-        ).toString(16)
-    );
-    sessionStorage.setItem("aipkit_current_conversation_uuid", newUUID);
-    window.aipkit_current_conversation_uuid = newUUID;
-
-    window.aipkit_current_openai_response_id = null;
-    sessionStorage.removeItem("aipkit_current_openai_response_id");
-    window.aipkit_current_google_interaction_id = null;
-    sessionStorage.removeItem("aipkit_current_google_interaction_id");
-
-    window.aipkit_chatUI_clearFileContext();
-    return newUUID;
-  };
 
   if (typeof window.aipkit_getMarkdownRenderer === "function") {
     window.aipkit_md = window.aipkit_getMarkdownRenderer();
@@ -56,16 +27,6 @@
         return escaper(text).replace(/\n/g, "<br>");
       },
     };
-  }
-
-  function resetConversationState() {
-    window.aipkit_current_conversation_uuid = null;
-    window.aipkit_is_fresh_session = true;
-    window.aipkit_current_openai_response_id = null;
-    sessionStorage.removeItem("aipkit_current_openai_response_id");
-    window.aipkit_current_google_interaction_id = null;
-    sessionStorage.removeItem("aipkit_current_google_interaction_id");
-    window.aipkit_chatUI_clearFileContext();
   }
 
   // One owner per UI, including a popup container moved to fullscreen.
@@ -156,35 +117,11 @@
       }
       if (!isCurrent(owner)) return;
     }
-    window.aipkit_current_post_id = config.postId || 0;
-
-    if (config.enableSidebar) {
-      resetConversationState();
-    } else {
-      const storedUUID = sessionStorage.getItem(
-        "aipkit_current_conversation_uuid"
-      );
-      const storedOpenAIRespId = sessionStorage.getItem(
-        "aipkit_current_openai_response_id"
-      );
-      const storedGoogleInteractionId = sessionStorage.getItem(
-        "aipkit_current_google_interaction_id"
-      );
-
-      if (storedUUID) {
-        window.aipkit_current_conversation_uuid = storedUUID;
-        window.aipkit_is_fresh_session = false;
-        window.aipkit_current_openai_response_id = storedOpenAIRespId || null;
-        window.aipkit_current_google_interaction_id =
-          storedGoogleInteractionId || null;
-        window.aipkit_chatUI_restoreFileContextForConversation(storedUUID, {
-          invalidLogPrefix: `AIPKit Chat Init (${config.botId})`,
-          errorMessage:
-            "AIPKit Chat Init: Error loading file context from localStorage:",
-        });
-      } else {
-        resetConversationState();
-      }
+    const conversation = window.aipkit_chatUI_getConversation(config);
+    // Sidebar users explicitly select a saved conversation; other bots resume only their own.
+    if (config.enableSidebar) window.aipkit_chatUI_resetConversation(config);
+    else if (conversation.conversationUUID) {
+      window.aipkit_chatUI_restoreFileContextForConversation(conversation.conversationUUID, config);
     }
 
     if (typeof aipkit_setupChatInstanceUI !== "function") {
@@ -207,14 +144,6 @@
     }
 
     config.guestUUID = window.aipkit_guest_uuid;
-    config.conversationUUID = window.aipkit_current_conversation_uuid;
-    config.previousOpenAIResponseId = window.aipkit_current_openai_response_id;
-    config.previousGoogleInteractionId =
-      window.aipkit_current_google_interaction_id;
-    config.activeFileContextProvider =
-      window.aipkit_active_file_context_provider;
-    config.activeFileContextData = window.aipkit_active_file_context_data;
-
     if (!config.botId || !config.ajaxUrl || !config.text || !config.guestUUID) {
       fail("Chatbot configuration error.");
       return;
@@ -275,7 +204,7 @@
 
     if (
       config.formGateEnabled &&
-      window.aipkit_current_conversation_uuid &&
+      conversation.conversationUUID &&
       typeof window.aipkit_chatUI_restorePendingForm === "function"
     ) {
       void window.aipkit_chatUI_restorePendingForm(

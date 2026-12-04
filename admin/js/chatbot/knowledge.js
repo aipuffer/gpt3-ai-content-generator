@@ -296,7 +296,7 @@ export function createChatbotTrainingStatus({
     if (!knowledgeStrip || !knowledgeStripText) {
       return;
     }
-    if ((durableTrainingStatusKey === "" || durableTrainingStatusKey === "checking") &&
+    if (!inventorySummary.state && (durableTrainingStatusKey === "" || durableTrainingStatusKey === "checking") &&
         (!knowledgeStrip.hidden || inventorySummary.total > 0 || inventorySummary.failed > 0)) return;
     const knowledgeStripAction = knowledgeStrip.querySelector("[data-aipkit-knowledge-strip-action]");
     if (knowledgeStripAction && !knowledgeStripAction.dataset.bound) {
@@ -342,7 +342,7 @@ export function createChatbotTrainingStatus({
       case "training":
         tone = "adding";
         text = waiting > 0
-          ? _n("Adding knowledge. %d item left.", "Adding knowledge. %d items left.", waiting, "gpt3-ai-content-generator").replace("%d", String(waiting))
+          ? _n("Adding knowledge. %d item queued.", "Adding knowledge. %d items queued.", waiting, "gpt3-ai-content-generator").replace("%d", String(waiting))
           : __("Adding knowledge...", "gpt3-ai-content-generator");
         action = trainingStopButton ? "stop" : "";
         break;
@@ -380,6 +380,15 @@ export function createChatbotTrainingStatus({
       default:
         break;
     }
+    if (inventorySummary.state === "loading") {
+      tone = "neutral";
+      text = __("Checking knowledge...", "gpt3-ai-content-generator");
+      action = "";
+    } else if (inventorySummary.state === "unavailable") {
+      tone = "warn";
+      text = __("Couldn't check knowledge right now.", "gpt3-ai-content-generator");
+      action = "";
+    }
     const failureNotice = action === "review" && failed > 0;
     const dismissed = failureNotice && isFailureDismissed();
     if (dismiss) dismiss.hidden = !failureNotice;
@@ -399,7 +408,7 @@ export function createChatbotTrainingStatus({
     }
   };
   const setInventorySummary = (summary = {}) => {
-    inventorySummary = { text: String(summary.text || ""), total: Number(summary.total || 0), failed: Number(summary.failed || 0), revision: String(summary.revision || "") };
+    inventorySummary = { state: summary.state || "ready", text: String(summary.text || ""), total: Number(summary.total || 0), failed: Number(summary.failed || 0), revision: String(summary.revision || "") };
     renderKnowledgeStrip();
   };
   const closeTrainingStateMenu = () => {
@@ -659,95 +668,22 @@ export function createChatbotTrainingStatus({
 }
 
 /** Current source attempts, kept separate from successful, answerable sources. */
-export function groupChatbotSources(logs = []) {
-  const getTrainingSourceGroupKey = (log = {}) => {
-    const message = String(log.message || "").toLowerCase();
-    const content = String(log.indexed_content || "").trim();
-    const fileId = String(log.file_id || "").toLowerCase();
-    if (
-      log.post_id ||
-      message.includes("wordpress post content") ||
-      fileId.startsWith("wp_post_")
-    ) {
-      return "website";
-    }
-    if (
-      message.includes("file content") ||
-      message.includes("file uploaded") ||
-      message.includes("original filename:") ||
-      fileId.includes("file_") ||
-      /\.(pdf|docx?|txt|md|csv|json|html?|xlsx?)\b/i.test(
-        String(log.post_title || "")
-      )
-    ) {
-      return "files";
-    }
-    const normalizedContent = content
-      .replace(/<br\s*\/?>/gi, "\n")
-      .replace(/<\/p>/gi, "\n")
-      .replace(/<[^>]+>/g, "")
-      .trim();
-    if (/^Q\s*:\s*\S[\s\S]*\bA\s*:\s*\S/i.test(normalizedContent)) {
-      return "qa";
-    }
-    return "text";
-  };
-
-  const getTrainingSourceIdentity = (log, key) => {
-    if (key === "website") {
-      const postId = Number(log.post_id) > 0 ? log.post_id : null;
-      return `post:${postId || log.file_id || log.id || ""}`;
-    }
-    if (key === "files") {
-      const title = String(log.post_title || "").trim();
-      const fileId = String(log.file_id || "")
-        .replace(/(?:[_-]chunk)?[_-]?\d+(?:[_-]of[_-]\d+)?$/i, "")
-        .trim();
-      return `file:${title || fileId || log.id || ""}`;
-    }
-    // Short complete text identifies a retry even if it received a new file ID.
-    // Truncated previews are not safe identifiers for different long documents.
-    const content = String(log.indexed_content || "").replace(/\r\n/g, "\n").trim();
-    return `${key}:${content && content.length < 997 && !content.endsWith("...")
-      ? content : log.file_id || log.id || content}`;
-  };
-
-  const latest = new Map();
-  logs.forEach((log) => {
-    const kind = getTrainingSourceGroupKey(log);
-    const sourceKey = JSON.stringify([log.provider || "", log.vector_store_id || "", getTrainingSourceIdentity(log, kind)]);
-    // File chunks are independent: a successful chunk must not hide a failed one.
-    const chunk = kind === "files" ? String(log.file_id || "").match(/(?:[_-]chunk)[_-]?(\d+)(?:[_-]of[_-]\d+)?$/i)?.[1] || "" : "";
-    const key = JSON.stringify([sourceKey, chunk]);
-    const previous = latest.get(key);
-    const time = String(log.timestamp || "");
-    const previousTime = String(previous?.log.timestamp || "");
-    if (!previous || time > previousTime || (time === previousTime && Number(log.id || 0) > Number(previous.log.id || 0))) {
-      latest.set(key, { kind, sourceKey, log });
-    }
-  });
-  const groups = Object.fromEntries(["website", "qa", "text", "files"].map((key) => [key, {
+export function groupChatbotSourceInventory(rows = []) {
+  const groups = Object.fromEntries(["website", "qa", "text", "files"].map((kind) => [kind, {
     count: 0, ready: 0, failed: 0, statuses: new Set(), latest: "",
   }]));
-  const sources = new Map();
-  latest.forEach(({ kind, sourceKey, log }) => {
-    if (!sources.has(sourceKey)) sources.set(sourceKey, { kind, logs: [] });
-    sources.get(sourceKey).logs.push(log);
-  });
-  const readyStatuses = new Set(["indexed", "success", "ready", "completed", "skipped_already_indexed"]);
-  sources.forEach(({ kind, logs: attempts }) => {
-    const group = groups[kind];
-    const statuses = attempts.map((log) => String(log.status || "").toLowerCase());
-    group.count++;
-    statuses.forEach((status) => group.statuses.add(status));
-    if (statuses.every((status) => readyStatuses.has(status))) {
-      group.ready++;
-      attempts.forEach((log) => {
-        if (String(log.timestamp || "") > group.latest) group.latest = String(log.timestamp);
-      });
+  for (const row of rows) {
+    const group = groups[row.kind];
+    if (!group) continue;
+    const count = Math.max(0, Number(row.count) || 0);
+    group.count += count;
+    group.statuses.add(row.status);
+    if (["indexed", "success", "skipped_already_indexed"].includes(row.status)) {
+      group.ready += count;
+      if (String(row.latest || "") > group.latest) group.latest = String(row.latest);
     }
-    if (statuses.includes("failed")) group.failed++;
-  });
+    if (row.status === "failed") group.failed += count;
+  }
   return groups;
 }
 
@@ -815,6 +751,7 @@ export function bindChatbotSourceInventory({
     if (!trainingManagedSources || !trainingSourceEmpty) {
       return;
     }
+    trainingPresentation.setInventorySummary?.({ state: "loading" });
     setWebsiteChoice(0, null);
     managedTrainingSourceCount = null;
     trainingManagedSources.hidden = true;
@@ -836,7 +773,7 @@ export function bindChatbotSourceInventory({
       return;
     }
 
-    const groups = groupChatbotSources(logs);
+    const groups = groupChatbotSourceInventory(logs);
     const websiteCount = groups.website.count;
     const qaCount = groups.qa.count;
     const textCount = groups.text.count;
@@ -1043,7 +980,7 @@ export function bindChatbotSourceInventory({
     payload.per_page = 50;
     payload.include_total = "0";
     payload.include_inactive = "1";
-    payload.include_summary = "1";
+    payload.inventory_only = "1";
     try {
       const firstPage = await window.aipkit_apiRequest(
         "aipkit_get_chatbot_training_sources",
@@ -1052,25 +989,13 @@ export function bindChatbotSourceInventory({
       if (!isTrainingRefreshCurrent(generation, payload.bot_id)) {
         return;
       }
-      const logs = Array.isArray(firstPage.logs) ? [...firstPage.logs] : [];
-      let hasMore = Boolean(firstPage.pagination?.has_more);
-      for (let page = 2; page <= 20 && hasMore; page += 1) {
-        const nextPage = await window.aipkit_apiRequest(
-          "aipkit_get_chatbot_training_sources",
-          { ...payload, page, include_summary: "0" }
-        );
-        if (!isTrainingRefreshCurrent(generation, payload.bot_id)) {
-          return;
-        }
-        if (Array.isArray(nextPage.logs)) {
-          logs.push(...nextPage.logs);
-        }
-        hasMore = Boolean(nextPage.pagination?.has_more);
-      }
+      if (!Array.isArray(firstPage.inventory)) throw new Error("Missing knowledge inventory");
       managedTrainingSourcesSignature = signature;
-      renderManagedTrainingSources(logs, capabilityState, firstPage.summary ? {
-        count: Number(firstPage.summary.all?.failed || 0), revision: firstPage.failure_revision,
-      } : null);
+      const rows = firstPage.inventory;
+      renderManagedTrainingSources(rows, capabilityState, {
+        count: rows.filter((row) => row.status === "failed").reduce((total, row) => total + Number(row.count || 0), 0),
+        revision: rows.filter((row) => row.status === "failed").map((row) => `${row.kind}:${row.revision}`).sort().join("/"),
+      });
     } catch (error) {
       if (!isTrainingRefreshCurrent(generation, payload.bot_id)) {
         return;
@@ -1078,6 +1003,7 @@ export function bindChatbotSourceInventory({
       managedTrainingSourcesSignature = "";
       managedTrainingSourceCount = null;
       renderManagedTrainingSources([], capabilityState);
+      trainingPresentation.setInventorySummary?.({ state: "unavailable" });
       setWebsiteChoice(0, null);
       setTrainingSourceEmptyCopy(
         __("Sources unavailable", "gpt3-ai-content-generator"),

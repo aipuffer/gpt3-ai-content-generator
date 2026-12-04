@@ -55,14 +55,14 @@
             !work.controller.signal.aborted && elements.container.isConnected !== false &&
             elements.messagesEl.contains(button) && button.isConnected !== false && !state.formGatePending &&
             config.ttsEnabled && (!config.requireConsentCompliance || state.consentGiven) &&
-            window.aipkit_current_conversation_uuid === conversation &&
+            window.aipkit_chatUI_getConversation(config).conversationUUID === conversation &&
             window.aipkitChatInstances?.[elements.container.id] === record;
     }
 
     function beginPlayback(owner, button) {
         cancelPlayback(owner);
         const work = { owner, button, controller: new AbortController(),
-            conversation: window.aipkit_current_conversation_uuid,
+            conversation: window.aipkit_chatUI_getConversation(owner.config).conversationUUID,
             record: window.aipkitChatInstances?.[owner.elements.container.id] };
         owner.work = work;
         return work;
@@ -135,7 +135,7 @@
         container.dispatchEvent(new CustomEvent('aipkit:messageReceived', {
             detail: {
                 messageId: botMessageId,
-                conversationUUID: window.aipkit_current_conversation_uuid,
+                conversationUUID: window.aipkit_chatUI_getConversation(config).conversationUUID,
                 newConversation: wasNewConversation
             }
         }));

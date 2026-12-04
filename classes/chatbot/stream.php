@@ -353,7 +353,6 @@ function process_chat_logic(
         $params['post_id'],
         $params['image_inputs'],
         $params['frontend_previous_openai_response_id'],
-        $params['frontend_previous_google_interaction_id'],
         $params['frontend_openai_web_search_active'],
         $params['frontend_google_search_grounding_active'],
         $params['active_openai_vs_id'],
@@ -437,7 +436,6 @@ function extract_request_params_logic(array $cached_data, array $get_params): ar
         'image_inputs'       => $cached_data['image_inputs'] ?? null,
         'client_ip'          => isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : null,
         'frontend_previous_openai_response_id' => isset($get_params['previous_openai_response_id']) ? sanitize_text_field($get_params['previous_openai_response_id']) : null,
-        'frontend_previous_google_interaction_id' => isset($get_params['previous_google_interaction_id']) ? sanitize_text_field($get_params['previous_google_interaction_id']) : null,
         'frontend_openai_web_search_active' => (isset($get_params['frontend_web_search_active']) && $get_params['frontend_web_search_active'] === 'true'),
         'frontend_google_search_grounding_active' => (isset($get_params['frontend_google_search_grounding_active']) && $get_params['frontend_google_search_grounding_active'] === 'true'),
         'client_user_message_id' => $cached_data['client_user_message_id'] ?? null,
@@ -807,7 +805,6 @@ function emit_chatbot_user_events_logic(
  * @param int $post_id Current post ID.
  * @param array|null $image_inputs Processed image inputs.
  * @param string|null $frontend_previous_openai_response_id Previous OpenAI response ID.
- * @param string|null $frontend_previous_google_interaction_id Previous Google interaction ID.
  * @param bool $frontend_openai_web_search_active Flag for OpenAI web search.
  * @param bool $frontend_google_search_grounding_active Flag for Google Search Grounding.
  * @param string|null $frontend_active_openai_vs_id Active OpenAI Vector Store ID.
@@ -833,7 +830,6 @@ function build_ai_request_data_for_stream_logic(
     int $post_id,
     ?array $image_inputs,
     ?string $frontend_previous_openai_response_id,
-    ?string $frontend_previous_google_interaction_id,
     bool $frontend_openai_web_search_active,
     bool $frontend_google_search_grounding_active,
     ?string $frontend_active_openai_vs_id,
@@ -1142,8 +1138,12 @@ function build_ai_request_data_for_stream_logic(
         $ai_params_for_payload['use_google_conversation_state'] = $use_google_conversation_state;
         if ($use_google_conversation_state) {
             $ai_params_for_payload['store_conversation'] = '1';
-            if (!empty($frontend_previous_google_interaction_id)) {
-                $ai_params_for_payload['google_previous_interaction_id'] = $frontend_previous_google_interaction_id;
+            // Continuations must come from this bot/visitor/conversation's history.
+            foreach (array_reverse($final_history_for_ai) as $history_message) {
+                if (in_array($history_message['role'] ?? '', ['bot', 'assistant'], true) && !empty($history_message['google_interaction_id'])) {
+                    $ai_params_for_payload['google_previous_interaction_id'] = $history_message['google_interaction_id'];
+                    break;
+                }
             }
         }
         if (($bot_settings['google_search_grounding_enabled'] ?? '0') === '1') {

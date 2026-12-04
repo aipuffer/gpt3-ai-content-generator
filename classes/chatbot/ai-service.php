@@ -847,7 +847,9 @@ function apply_openai_stateful_conversation_logic(
 
     if ($use_openai_conv_state) {
         $final_ai_params['use_openai_conversation_state'] = true;
-        if (!empty($frontend_previous_openai_response_id)) {
+        unset($final_ai_params['previous_response_id']);
+        if ($frontend_previous_openai_response_id && $last_openai_response_id_from_history
+            && hash_equals($last_openai_response_id_from_history, $frontend_previous_openai_response_id)) {
             $actual_previous_response_id_to_use = $frontend_previous_openai_response_id;
         } elseif (!empty($last_openai_response_id_from_history)) {
             $actual_previous_response_id_to_use = $last_openai_response_id_from_history;

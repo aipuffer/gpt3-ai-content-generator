@@ -212,19 +212,7 @@ export function composeGreetingText(greetingText, subgreetingText) {
     state.activeStreamState = null;
     state.activeStreamWasNewConversation = false;
 
-    window.aipkit_current_conversation_uuid = null;
-    window.aipkit_is_fresh_session = true;
-    sessionStorage.removeItem("aipkit_current_conversation_uuid");
-    window.aipkit_current_openai_response_id = null;
-    sessionStorage.removeItem("aipkit_current_openai_response_id");
-    window.aipkit_current_google_interaction_id = null;
-    sessionStorage.removeItem("aipkit_current_google_interaction_id");
-
-    window.aipkit_chatUI_clearFileContext();
-
-    if (typeof window.aipkit_regenerateConversationUUID === "function") {
-      window.aipkit_regenerateConversationUUID();
-    }
+    window.aipkit_regenerateConversationUUID(config);
 
     if (
       typeof actions.focusInputAction === "function" &&

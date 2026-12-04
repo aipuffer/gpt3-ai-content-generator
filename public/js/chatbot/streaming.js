@@ -127,12 +127,12 @@
       }
     }
 
-    const currentConversationUUID = window.aipkit_current_conversation_uuid;
+    const currentConversationUUID = window.aipkit_chatUI_getConversation(config).conversationUUID;
     const guestUUID = window.aipkit_guest_uuid;
-    const currentPostId = window.aipkit_current_post_id;
-    const currentOpenAIRespId = window.aipkit_current_openai_response_id;
+    const currentPostId = config.postId;
+    const currentOpenAIRespId = window.aipkit_chatUI_getConversation(config).openaiResponseId;
     const currentGoogleInteractionId =
-      window.aipkit_current_google_interaction_id;
+      window.aipkit_chatUI_getConversation(config).googleInteractionId;
 
     if (!currentConversationUUID) {
       console.error(

@@ -1961,7 +1961,9 @@ import {
     try {
       contentResponse = await runBatchRequest(
         "aipkit_content_writer_generate_standard",
-        { ...requestData, conversation_uuid: conversationUuid }
+        { ...requestData, conversation_uuid: conversationUuid },
+        // PHP bounds the article and follow-up fields to 600s; allow response/cleanup headroom.
+        { timeout: 660000 }
       );
     } catch (error) {
       if (!isProviderStopError(error) || !error.details.generation_result?.content) throw error;

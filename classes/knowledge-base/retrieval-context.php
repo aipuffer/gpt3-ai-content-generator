@@ -129,6 +129,11 @@ function build_vector_search_context_logic(
         $all_formatted_results = $chroma_results;
     }
 
+    if (!is_wp_error($all_formatted_results) && function_exists('wc_get_product')) {
+        require_once WPAICG_PLUGIN_DIR . 'classes/chatbot/content-context.php';
+        $all_formatted_results .= \WPAICG\Chat\Core\AIPKit_Content_Aware::product_context($user_message, $bot_settings);
+    }
+
     return is_wp_error($all_formatted_results) ? $all_formatted_results : trim($all_formatted_results);
 }
 
