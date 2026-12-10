@@ -2,9 +2,9 @@
 Contributors: senols
 Tags: mcp, chatgpt, claude, chatbot, ai
 Requires at least: 6.0
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 2.5.36
+Stable tag: 2.5.37
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -242,6 +242,9 @@ The free edition's original JavaScript and CSS, build tools and instructions are
 
 == Upgrade Notice ==
 
+= 2.5.37 =
+Improves AI Forms PDF exports with inherited language and direction, custom titles and an optional hidden heading.
+
 = 2.5.36 =
 Fixes chatbot memory isolation, knowledge search and source counts, WooCommerce product context, and Content Writer batch timeouts and cancellation.
 
@@ -343,6 +346,11 @@ Improves AI Puffer Cloud reconnection after reinstalling and preserves clearer c
 Fixes Content Writer settings reverting, provider model refresh issues, image defaults and history dimensions, and AI Forms feedback. Updates the feature and credit descriptions.
 
 == Changelog ==
+
+= 2.5.37 =
+* Fixed AI Forms PDF exports losing page language and right-to-left layout.
+* Added PDF direction, custom title and show-title options to the AI Forms shortcode builder.
+* Fixed the Connected Apps upgrade button overflowing the AI Forms settings panel.
 
 = 2.5.36 =
 * Fixed knowledge search delays, incomplete source counts and misleading loading messages.

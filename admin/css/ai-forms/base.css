@@ -1,22 +1,17 @@
 /* AI Forms overview, editor and shared form controls. Paid-only presentation lives in the mirrored lib owner. */
 
 #aipkit_ai_forms_container .aipkit_ai_form_connected_apps_upgrade {
-  height: var(--aipkit_button-height, 32px);
-  min-height: var(--aipkit_button-height, 32px);
-  padding: 0 14px;
-  font-size: 12px;
-}
-
-#aipkit_ai_forms_container
-  .aipkit_ai_form_connected_apps_card
-  .aipkit_chatbot_connected_apps_grid_cta {
   grid-column: auto;
   align-self: center;
-  justify-self: start;
-  justify-content: center;
-  width: auto;
-  min-width: 0;
-  border-radius: 8px;
+  justify-self: stretch;
+  width: 100% !important;
+  max-width: 100%;
+  height: auto !important;
+  padding: 6px 3px !important;
+  font-size: 10.5px !important;
+  line-height: 1.4 !important;
+  white-space: normal !important;
+  overflow-wrap: anywhere;
 }
 
 #aipkit_ai_forms_container {
@@ -4341,6 +4336,7 @@ body.toplevel_page_wpaicg:has(#aipkit_ai_forms_container) {
   display: none;
   width: min(348px, calc(100vw - 24px));
   max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 24px);
   padding: 0;
   flex-direction: column;
   overflow: visible;
@@ -4394,6 +4390,8 @@ body.toplevel_page_wpaicg:has(#aipkit_ai_forms_container) {
 
 #aipkit_ai_forms_container .aipkit_ai_form_shortcode_options {
   padding: 1px 14px 0;
+  overflow-y: auto;
+  min-height: 0;
 }
 
 #aipkit_ai_forms_container .aipkit_ai_form_shortcode_option {
@@ -5162,3 +5160,8 @@ body.toplevel_page_wpaicg:has(#aipkit_ai_forms_container) {
     flex-direction: column;
   }
 }
+
+/* Keep longer shortcode options reachable on short/mobile viewports. */
+#aipkit_ai_forms_container .aipkit_ai_form_shortcode_popover_header,
+#aipkit_ai_forms_container .aipkit_ai_form_shortcode_preview,
+#aipkit_ai_forms_container .aipkit_ai_form_shortcode_popover_actions { flex-shrink: 0; }

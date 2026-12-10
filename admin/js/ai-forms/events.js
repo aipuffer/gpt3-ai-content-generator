@@ -622,6 +622,7 @@ import { getFixedDropdownPanelMetrics } from "../utils/ui/popover-position.js";
       copy_button: Boolean(storedConfig.copy_button),
       save_button: Boolean(storedConfig.save_button),
       pdf_download: isPro && Boolean(storedConfig.pdf_download),
+      ...(isPro ? window.aipkitFormsPdfOptions?.normalize(storedConfig) : {}),
       theme: validThemes.has(storedConfig.theme)
         ? storedConfig.theme
         : DEFAULT_SHORTCODE_CONFIG.theme,
@@ -641,6 +642,8 @@ import { getFixedDropdownPanelMetrics } from "../utils/ui/popover-position.js";
         attributes.push(`${attributeName}="true"`);
       }
     });
+
+    attributes.push(...(window.aipkitFormsPdfOptions?.attributes(shortcodeConfig) || []));
 
     if (shortcodeConfig.theme && shortcodeConfig.theme !== "light") {
       attributes.push(`theme="${shortcodeConfig.theme}"`);
@@ -670,7 +673,7 @@ import { getFixedDropdownPanelMetrics } from "../utils/ui/popover-position.js";
   }
 
   function readPopoverConfig(configurator) {
-    const shortcodeConfig = { ...DEFAULT_SHORTCODE_CONFIG };
+    const shortcodeConfig = { ...DEFAULT_SHORTCODE_CONFIG, ...window.aipkitFormsPdfOptions?.normalize({}) };
     configurator
       .querySelectorAll(".aipkit-aiform-copy-option")
       .forEach((input) => {
@@ -680,7 +683,7 @@ import { getFixedDropdownPanelMetrics } from "../utils/ui/popover-position.js";
         if (input.type === "checkbox") {
           shortcodeConfig[attributeName] =
             !input.disabled && Boolean(input.checked);
-        } else if (input.type === "select-one") {
+        } else if (input.type === "select-one" || input.type === "text") {
           shortcodeConfig[attributeName] = input.value;
         }
       });
@@ -697,8 +700,8 @@ import { getFixedDropdownPanelMetrics } from "../utils/ui/popover-position.js";
         if (input.type === "checkbox") {
           input.checked =
             !input.disabled && Boolean(shortcodeConfig[attributeName]);
-        } else if (input.type === "select-one") {
-          input.value = shortcodeConfig[attributeName] || "light";
+        } else if (input.type === "select-one" || input.type === "text") {
+          input.value = shortcodeConfig[attributeName] ?? DEFAULT_SHORTCODE_CONFIG[attributeName] ?? "";
         }
       });
   }
@@ -711,10 +714,9 @@ import { getFixedDropdownPanelMetrics } from "../utils/ui/popover-position.js";
     );
     if (!configurator) return "";
 
-    const shortcode = buildShortcode(
-      formId,
-      readPopoverConfig(configurator)
-    );
+    const config = readPopoverConfig(configurator);
+    window.aipkitFormsPdfOptions?.sync(configurator, config);
+    const shortcode = buildShortcode(formId, config);
     const preview = configurator.querySelector(
       ".aipkit_ai_form_shortcode_preview"
     );
@@ -723,6 +725,7 @@ import { getFixedDropdownPanelMetrics } from "../utils/ui/popover-position.js";
     );
     setShortcodeDisplay(preview, shortcode);
     setShortcodeDisplay(copyButton, shortcode);
+    positionShortcodeConfigurator();
     return shortcode;
   }
 
@@ -766,6 +769,12 @@ import { getFixedDropdownPanelMetrics } from "../utils/ui/popover-position.js";
           window.aipkitForms_importForms(target);
         }
         target.value = "";
+      }
+    });
+
+    formsContainerElement.addEventListener("input", (event) => {
+      if (event.target.matches('.aipkit-aiform-copy-option[type="text"]')) {
+        updateShortcodePreview(event.target.dataset.formId, formsContainerElement);
       }
     });
 

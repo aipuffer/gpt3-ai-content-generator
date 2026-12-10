@@ -182,6 +182,16 @@
       "kind": "css",
       "module": "chatbot rules and connected app panels",
       "pattern": "\\.aipkit_rule_(?:editor|row|open|field|remove|switch|chevron|on)\\w*|\\.aipkit_condition_row|\\.aipkit_app_(?:status|row_open|row_note)|\\.aipkit_panel_(?:top|count|link|empty|add)|\\.aipkit_apps_strip"
+    },
+    {
+      "module": "ai-forms PDF options",
+      "kind": "js",
+      "pattern": "pdf_show_title|pdf_direction|pdf_title"
+    },
+    {
+      "module": "ai-forms PDF options",
+      "kind": "css",
+      "pattern": "aipkit_ai_form_pdf_options|aipkit_ai_form_pdf_title_row"
     }
   ]
 }

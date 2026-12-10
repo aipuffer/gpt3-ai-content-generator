@@ -77,6 +77,7 @@
           ${toggleRow(__("Copy button", "gpt3-ai-content-generator"), "copy_button")}
           ${toggleRow(__("Save button", "gpt3-ai-content-generator"), "save_button")}
           ${toggleRow(__("PDF download", "gpt3-ai-content-generator"), "pdf_download", { disabled: !isPro })}
+          ${isPro ? (window.aipkitFormsPdfOptions?.render(formId, escaper, __) || "") : ""}
           <div class="aipkit_ai_form_shortcode_option aipkit_ai_form_shortcode_theme_row">
             <label class="aipkit_ai_form_shortcode_option_label" for="${themeSelectId}">${__("Theme", "gpt3-ai-content-generator")}</label>
             <select id="${themeSelectId}" class="aipkit_ai_form_shortcode_theme_select aipkit-aiform-copy-option" data-form-id="${escaper(formId)}" data-attr-name="theme">

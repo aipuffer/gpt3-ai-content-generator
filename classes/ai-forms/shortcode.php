@@ -211,6 +211,9 @@ class AIPKit_AI_Form_Shortcode
             'pdf_download'  => 'false',
             'copy_button'   => 'false',
         ];
+        if (class_exists(PaidShortcode::class)) {
+            $default_atts = array_merge($default_atts, PaidShortcode::get_pdf_defaults());
+        }
         $atts = shortcode_atts($default_atts, $atts, 'aipkit_ai_form');
 
         // Validate theme attribute
@@ -260,7 +263,7 @@ class AIPKit_AI_Form_Shortcode
         $ajax_nonce = wp_create_nonce('aipkit_process_ai_form_' . $form_id);
 
         // 7. Render HTML, passing the new theme and display flags
-        $form_html = Shortcode\render_form_html_logic($form_data, $unique_form_html_id, $ajax_nonce, $theme, $show_provider, $show_model, $show_save_button, $show_pdf_download, $show_copy_button, $custom_css, $allowed_providers_str);
+        $form_html = Shortcode\render_form_html_logic($form_data, $unique_form_html_id, $ajax_nonce, $theme, $show_provider, $show_model, $show_save_button, $show_pdf_download, $show_copy_button, $custom_css, $allowed_providers_str, $atts);
 
         return implode("\n", array_filter([
             $late_asset_fallbacks['styles'] ?? '',
@@ -344,6 +347,7 @@ function get_form_data_logic(AIPKit_AI_Form_Storage $form_storage, int $form_id)
  * @param bool $show_model Whether to show the model dropdown.
  * @param bool $show_save_button Whether to show the save button after generation.
  * @param bool $show_pdf_download Whether to show the PDF download button after generation.
+ * @param array $display_options Optional display attributes consumed by the paid renderer.
  * @param bool $show_copy_button Whether to show the copy button after generation.
  * @param string $custom_css Custom CSS rules to apply for the 'custom' theme.
  * @param string $allowed_providers_str Comma-separated string of allowed providers.
@@ -360,7 +364,8 @@ function render_form_html_logic(
     bool $show_pdf_download = false,
     bool $show_copy_button = false,
     string $custom_css = '',
-    string $allowed_providers_str = ''
+    string $allowed_providers_str = '',
+    array $display_options = []
 ): string {
     ob_start();
     $labels = $form_data['labels'] ?? [];
@@ -382,6 +387,7 @@ function render_form_html_logic(
         data-show-model="<?php echo $show_model ? 'true' : 'false'; ?>"
         data-show-save-button="<?php echo $show_save_button ? 'true' : 'false'; ?>"
         data-pdf-download-enabled="<?php echo $show_pdf_download ? 'true' : 'false'; ?>"
+        <?php if ($show_pdf_download && class_exists(PaidShortcode::class)) { PaidShortcode::render_pdf_attributes($display_options); } ?>
         data-show-copy-button="<?php echo $show_copy_button ? 'true' : 'false'; ?>"
         data-save-as-post-nonce="<?php echo esc_attr($save_as_post_nonce); ?>"
         data-aipkit-conversation-ui-preset="<?php echo esc_attr($conversation_ui_preset); ?>"
