@@ -4,7 +4,7 @@ Tags: mcp, chatgpt, claude, chatbot, ai
 Requires at least: 6.0
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 2.5.37
+Stable tag: 2.5.38
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -242,6 +242,9 @@ The free edition's original JavaScript and CSS, build tools and instructions are
 
 == Upgrade Notice ==
 
+= 2.5.38 =
+Fixes interrupted website reads getting stuck during recovery while preserving protection for unconfirmed website changes.
+
 = 2.5.37 =
 Improves AI Forms PDF exports with inherited language and direction, custom titles and an optional hidden heading.
 
@@ -346,6 +349,9 @@ Improves AI Puffer Cloud reconnection after reinstalling and preserves clearer c
 Fixes Content Writer settings reverting, provider model refresh issues, image defaults and history dimensions, and AI Forms feedback. Updates the feature and credit descriptions.
 
 == Changelog ==
+
+= 2.5.38 =
+* Fixed interrupted website reads getting stuck during recovery, allowing assistants to continue with a fresh read while keeping unconfirmed website changes protected.
 
 = 2.5.37 =
 * Fixed AI Forms PDF exports losing page language and right-to-left layout.

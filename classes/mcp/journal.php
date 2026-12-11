@@ -48,6 +48,24 @@ final class Journal
 
     public static function expire(array $row): array
     {
+        // Recovery is demand-driven. A read can lose its PHP process after claim;
+        // its unfinished journal must not send an assistant around a polling loop.
+        // The same executor lock proves no synchronous handler is still running.
+        if (self::interrupted_read($row) && self::lock()) {
+            try {
+                $current = self::get($row['operation_id']);
+                if ($current && self::interrupted_read($current)) {
+                    if ($current['state'] === 'executing' || self::claim($current['operation_id'], 'received')) {
+                        $saved = json_decode((string) ($current['response'] ?? ''), true);
+                        self::finish($current['operation_id'], [
+                            'state' => 'failed', 'actions_used' => 0,
+                            'error' => ['code' => 'operation_interrupted', 'message' => 'This read ended without a saved result. No action was charged. Request a fresh read if still needed; do not keep checking this operation.'],
+                        ] + array_intersect_key(is_array($saved) ? $saved : [], ['operation_diagnostics' => true]));
+                    }
+                }
+                $row = self::get($row['operation_id']) ?? $row;
+            } finally { self::unlock(); }
+        }
         if ($row['state'] === 'pending_approval' && (int) $row['expires_at'] <= time() && self::lock()) {
             try {
                 if (self::claim($row['operation_id'], 'pending_approval')) {
@@ -57,6 +75,19 @@ final class Journal
             } finally { self::unlock(); }
         }
         return $row;
+    }
+
+    private static function interrupted_read(array $row): bool
+    {
+        if (!in_array($row['state'] ?? '', ['received', 'executing'], true)
+            || (int) ($row['updated_at'] ?? 0) <= 0
+            || (int) $row['updated_at'] > time() - 5
+            || (Registry::get($row['tool'] ?? '')['risk'] ?? '') !== 'read'
+            || ($row['tool'] ?? '') === 'request_upload') { return false; }
+        // Lighthouse completes outside the PHP executor. Never mistake its
+        // released lock for a stopped job, or erase its pending completion.
+        $args = json_decode((string) ($row['args'] ?? ''), true);
+        return $row['tool'] !== 'read_ability' || (is_array($args) && isset($args['name']) && $args['name'] !== 'ai-puffer/audit-page');
     }
 
     public static function same(array $row, object $body, array $grant): bool
