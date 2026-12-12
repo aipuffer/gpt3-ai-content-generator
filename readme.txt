@@ -4,7 +4,7 @@ Tags: mcp, chatgpt, claude, chatbot, ai
 Requires at least: 6.0
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 2.5.38
+Stable tag: 2.5.39
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -242,6 +242,9 @@ The free edition's original JavaScript and CSS, build tools and instructions are
 
 == Upgrade Notice ==
 
+= 2.5.39 =
+Improves recovery from interrupted OpenAI website indexing and labels newly indexed pages as website references.
+
 = 2.5.38 =
 Fixes interrupted website reads getting stuck during recovery while preserving protection for unconfirmed website changes.
 
@@ -349,6 +352,11 @@ Improves AI Puffer Cloud reconnection after reinstalling and preserves clearer c
 Fixes Content Writer settings reverting, provider model refresh issues, image defaults and history dimensions, and AI Forms feedback. Updates the feature and credit descriptions.
 
 == Changelog ==
+
+= 2.5.39 =
+* Fixed an issue that could leave duplicate pages in OpenAI knowledge bases after an interrupted update.
+* Fixed cleanup getting stuck when OpenAI had already removed an older file.
+* Labeled newly indexed WordPress pages as website references to help distinguish them from chat uploads.
 
 = 2.5.38 =
 * Fixed interrupted website reads getting stuck during recovery, allowing assistants to continue with a fresh read while keeping unconfirmed website changes protected.

@@ -113,20 +113,13 @@ class OpenAIPostProcessor extends AIPKit_Vector_Post_Processor_Base
             'source_type_for_log' => 'wordpress_post'
         ];
 
-        $return_error = function (string $error_msg, ?string $file_id = null, ?string $batch_id = null) use (&$log_entry_base): array {
-            $failure_log = array_merge($log_entry_base, [
+        $return_error = function (string $error_msg) use (&$log_entry_base): array {
+            $this->log_event(array_merge($log_entry_base, [
                 'status' => 'failed',
                 'message' => $error_msg,
-            ]);
-            if ($file_id !== null) {
-                $failure_log['file_id'] = $file_id;
-            }
-            if ($batch_id !== null) {
-                $failure_log['batch_id'] = $batch_id;
-            }
-            $this->log_event($failure_log);
+            ]));
 
-            return ['status' => 'error', 'message' => $error_msg, 'file_id' => $file_id, 'batch_id' => $batch_id];
+            return ['status' => 'error', 'message' => $error_msg, 'file_id' => null, 'batch_id' => null];
         };
 
         if (!$this->config_handler || !$this->vector_store_manager) {
@@ -161,7 +154,11 @@ class OpenAIPostProcessor extends AIPKit_Vector_Post_Processor_Base
 
         $log_entry_base['indexed_content'] = $content_string_or_error;
 
-        $temp_file_result = $this->create_temp_file_from_string($content_string_or_error, 'post-' . $post_id . '-vs-' . $vector_store_id . '-'); // Call base method
+        // File Search can cite this name even when a chunk omits the page header.
+        $temp_file_result = $this->create_temp_file_from_string(
+            "Source type: WordPress website reference\n" . $content_string_or_error,
+            'website-reference-post-' . $post_id . '-'
+        );
         if (is_wp_error($temp_file_result)) {
             $error_msg = 'Temp file error: ' . $temp_file_result->get_error_message();
             return $return_error($error_msg);
@@ -173,37 +170,54 @@ class OpenAIPostProcessor extends AIPKit_Vector_Post_Processor_Base
             wp_delete_file($temp_file_result);
         }
 
-        if (is_wp_error($upload_result) || !isset($upload_result['id'])) {
+        if (is_wp_error($upload_result) || empty($upload_result['id']) || !is_string($upload_result['id'])) {
             $err_msg = is_wp_error($upload_result) ? $upload_result->get_error_message() : 'Missing file ID in response.';
             return $return_error('Upload error: ' . $err_msg);
         }
         $uploaded_file_id = $upload_result['id'];
 
-        $batch_result = $this->vector_store_manager->upsert_vectors('OpenAI', $vector_store_id, ['file_ids' => [$uploaded_file_id]], $openai_config);
-        if (is_wp_error($batch_result)) {
-            $strategy->delete_openai_file_object($uploaded_file_id);
-            $error_msg = 'Batch add error: ' . $batch_result->get_error_message();
-            return $return_error($error_msg, $uploaded_file_id);
-        }
-        $batch_id = (string) ($batch_result['id'] ?? '');
-        if ($batch_id === '') {
-            $this->delete_existing_openai_files([$uploaded_file_id], $vector_store_id, $openai_config, $strategy);
-            return $return_error(__('OpenAI did not return an indexing batch ID. The previous source was kept.', 'gpt3-ai-content-generator'));
-        }
+        // Record the new file before it can become searchable. An empty batch ID
+        // marks an unconfirmed submission until the same locked writer saves it.
         $job = array_merge($log_entry_base, [
             'status' => 'processing',
             'message' => __('OpenAI is processing this source. Any previous version remains available until the replacement is ready.', 'gpt3-ai-content-generator'),
             'file_id' => $uploaded_file_id,
-            'batch_id' => $batch_id,
+            'batch_id' => '',
         ]);
         $job_id = $this->log_event($job);
         if ($job_id < 1) {
-            $this->delete_existing_openai_files([$uploaded_file_id], $vector_store_id, $openai_config, $strategy);
+            $strategy->delete_openai_file_object($uploaded_file_id);
             return ['status' => 'error', 'message' => __('Could not save indexing progress. The previous source was kept.', 'gpt3-ai-content-generator')];
         }
         self::schedule_reconciliation();
         $job['id'] = $job_id;
+        $batch_result = $this->vector_store_manager->upsert_vectors('OpenAI', $vector_store_id, ['file_ids' => [$uploaded_file_id]], $openai_config);
+        if (is_wp_error($batch_result) || empty($batch_result['id']) || !is_string($batch_result['id'])) {
+            $message = is_wp_error($batch_result)
+                ? 'Batch add error: ' . $batch_result->get_error_message()
+                : __('OpenAI did not return an indexing batch ID. The previous source was kept.', 'gpt3-ai-content-generator');
+            $this->discard_submission($job, $openai_config, $strategy, $message);
+            return ['status' => 'error', 'message' => $message, 'file_id' => $uploaded_file_id, 'batch_id' => null];
+        }
+        global $wpdb;
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Bind the batch to this pending upload only.
+        $saved = $wpdb->update($this->data_source_table_name, ['batch_id' => $batch_result['id']], [
+            'id' => $job_id, 'status' => 'processing', 'file_id' => $uploaded_file_id, 'batch_id' => '',
+        ]);
+        if ($saved !== 1) {
+            // The scheduled pass re-reads the durable row before deciding whether to roll back.
+            return ['status' => 'error', 'message' => __('Could not save indexing progress. The previous source was kept.', 'gpt3-ai-content-generator')];
+        }
+        $job['batch_id'] = $batch_result['id'];
         return $this->pending_result($job);
+    }
+
+    private function discard_submission(array $job, array $config, object $strategy, string $message): void
+    {
+        $cleanup = $this->delete_existing_openai_files([$job['file_id']], $job['vector_store_id'], $config, $strategy);
+        if (!is_wp_error($cleanup)) {
+            $this->finish_job($job, 'failed', $message);
+        }
     }
 
     public static function register_hooks(): void
@@ -305,6 +319,12 @@ class OpenAIPostProcessor extends AIPKit_Vector_Post_Processor_Base
             $cleanup_key = self::cleanup_meta_key((int) $job['id']);
             $old_ids = get_post_meta((int) $job['post_id'], $cleanup_key, true);
             if (!is_array($old_ids)) {
+                if ($job['batch_id'] === '') {
+                    if ($job['file_id'] && get_post_meta((int) $job['post_id'], $meta_key, true) !== $job['file_id']) {
+                        $this->discard_submission($job, $config, $strategy, __('OpenAI did not return an indexing batch ID. The previous source was kept.', 'gpt3-ai-content-generator'));
+                    }
+                    return;
+                }
                 $batch = $known_batch ?: $strategy->retrieve_file_batch($job['vector_store_id'], $job['batch_id']);
                 if (is_wp_error($batch)) {
                     // A temporary provider error must never delete the working source.
@@ -319,11 +339,7 @@ class OpenAIPostProcessor extends AIPKit_Vector_Post_Processor_Base
                     $created = strtotime($job['timestamp'] . ' UTC');
                     if (in_array($status, ['failed', 'cancelled', 'completed'], true)
                         || ($created && time() - $created > DAY_IN_SECONDS)) {
-                        $cleanup = $this->delete_existing_openai_files([$job['file_id']], $job['vector_store_id'], $config, $strategy);
-                        if (is_wp_error($cleanup)) {
-                            return;
-                        }
-                        $this->finish_job($job, 'failed', __('OpenAI could not finish indexing. The previous source was kept; you can retry this update.', 'gpt3-ai-content-generator'));
+                        $this->discard_submission($job, $config, $strategy, __('OpenAI could not finish indexing. The previous source was kept; you can retry this update.', 'gpt3-ai-content-generator'));
                     }
                     return;
                 }
@@ -514,30 +530,18 @@ class OpenAIPostProcessor extends AIPKit_Vector_Post_Processor_Base
             }
 
             $file_id = trim($file_id);
-            $detached = false;
-            $deleted = false;
             $detach_result = $this->vector_store_manager->delete_vectors('OpenAI', $vector_store_id, [$file_id], $openai_config);
-            if ($detach_result === true || $this->is_not_found_error($detach_result)) {
-                $detached = true;
+            if ($detach_result !== true && !$this->is_not_found_error($detach_result)) {
+                $cleanup_errors[] = $file_id . ': ' . (is_wp_error($detach_result) ? $detach_result->get_error_message() : 'detach');
+                continue;
             }
 
             $delete_file_result = method_exists($strategy, 'delete_openai_file_object')
                 ? $strategy->delete_openai_file_object($file_id)
                 : new WP_Error('openai_delete_file_unavailable', __('OpenAI file delete method is unavailable.', 'gpt3-ai-content-generator'));
 
-            if ($delete_file_result === true || $this->is_not_found_error($delete_file_result)) {
-                $deleted = true;
-            }
-
-            if (!$detached || !$deleted) {
-                $error_messages = [];
-                if (is_wp_error($detach_result)) {
-                    $error_messages[] = $detach_result->get_error_message();
-                }
-                if (is_wp_error($delete_file_result)) {
-                    $error_messages[] = $delete_file_result->get_error_message();
-                }
-                $cleanup_errors[] = $file_id . ': ' . implode(' | ', array_unique($error_messages));
+            if ($delete_file_result !== true && !$this->is_not_found_error($delete_file_result)) {
+                $cleanup_errors[] = $file_id . ': ' . (is_wp_error($delete_file_result) ? $delete_file_result->get_error_message() : 'delete');
             }
         }
 
@@ -606,7 +610,7 @@ class OpenAIPostProcessor extends AIPKit_Vector_Post_Processor_Base
             return false;
         }
         $data = $result->get_error_data();
-        return (is_array($data) && (int) ($data['status'] ?? 0) === 404)
-            || strpos($result->get_error_message(), '(404)') !== false;
+        return is_array($data) && (int) ($data['status_code'] ?? $data['status'] ?? 0) === 404
+            && ($data['response_format'] ?? 'json') === 'json';
     }
 }

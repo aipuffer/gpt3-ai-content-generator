@@ -494,6 +494,10 @@ function delete_vectors_logic(AIPKit_Vector_OpenAI_Strategy $strategyInstance, s
 
         $response = _request_logic($strategyInstance, 'DELETE', $url);
         if (is_wp_error($response)) {
+            // Replacement retries need the HTTP status when the file was already detached.
+            if (count($vector_ids) === 1) {
+                return $response;
+            }
             $all_successful = false;
         } elseif (!isset($response['deleted']) || $response['deleted'] !== true) {
             $all_successful = false;
