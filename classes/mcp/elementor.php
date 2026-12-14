@@ -8,6 +8,8 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+require_once __DIR__ . '/editor-refusal.php';
+
 final class Elementor
 {
     private const PREFIX = 'ai-puffer/elementor-';
@@ -211,15 +213,16 @@ final class Elementor
         return !isset($input['post_id']) || current_user_can('edit_post', (int) $input['post_id']);
     }
 
-    private static function fail(string $code, string $message): array
+    private static function fail(string $name, bool $preview, \Throwable $error): array
     {
         return ['state' => Operations::$mutation_started ? 'unknown' : 'failed','actions_used' => 0,
-            'error' => ['code' => $code,'message' => $message]];
+            'operation_diagnostics' => EditorRefusal::diagnostics($name, $preview, $error),
+            'error' => ['code' => Operations::$mutation_started ? 'elementor_change_unconfirmed' : 'elementor_conflict', 'message' => $error->getMessage()]];
     }
 
-    private static function deny(string $message): void
+    private static function deny(string $message, string $reason = 'document_input'): void
     {
-        throw new \RuntimeException(esc_html($message));
+        throw new EditorRefusal(esc_html($reason), esc_html($message));
     }
     private static function encode($value): string
     {
@@ -235,17 +238,17 @@ final class Elementor
             !$post || !current_user_can('edit_post', $id) || !in_array($post->post_status, ['draft','pending','publish','private','future'], true)
             || (!$kit && !in_array($post->post_type, ['post','page','elementor_library'], true))
         ) {
-            self::deny('You cannot edit this Elementor document.');
+            self::deny('You cannot edit this Elementor document.', 'permission');
         }
         $document = \Elementor\Plugin::$instance->documents->get($id, false);
         if (!$document || !$document->is_editable_by_current_user() || (!$kit && !$document->is_built_with_elementor())) {
-            self::deny('This document is not editable with Elementor.');
+            self::deny('This document is not editable with Elementor.', 'different_editor');
         }
         if (!$kit && $post->post_type === 'elementor_library' && !in_array($document->get_name(), ['page','section','container'], true)) {
             self::deny('Use a local saved template; Theme Builder and shared/global widgets are separate workflows.');
         }
         if (in_array($post->post_status, ['publish','private','future'], true) && !current_user_can($post->post_type === 'page' ? 'publish_pages' : 'publish_posts')) {
-            self::deny('Publishing permission is required to change this live document.');
+            self::deny('Publishing permission is required to change this live document.', 'permission');
         }
         $raw = get_post_meta($id, '_elementor_data', true);
         $data = $raw === '' ? [] : json_decode((string) $raw, true);
@@ -261,7 +264,7 @@ final class Elementor
     private static function kit(): array
     {
         if (!current_user_can('edit_theme_options')) {
-            self::deny('You cannot change shared Elementor styles.');
+            self::deny('You cannot change shared Elementor styles.', 'permission');
         }
         return self::state((int) \Elementor\Plugin::$instance->kits_manager->get_active_id(), true);
     }
@@ -355,7 +358,7 @@ final class Elementor
     private static function apply_field(array &$settings, string $type, string $field, $value): array
     {
         if (!in_array($field, self::FIELDS[$type] ?? [], true)) {
-            self::deny('This widget field is not supported.');
+            self::deny('This widget field is not supported.', 'unsupported_field');
         }
         $keys = [$field];
         if ($field === 'caption') {
@@ -369,7 +372,7 @@ final class Elementor
         }
         foreach ($keys as $key) {
             if (!empty($settings['__dynamic__'][$key])) {
-                self::deny('This field uses a dynamic source. Edit its source instead of detaching it.');
+                self::deny('This field uses a dynamic source. Edit its source instead of detaching it.', 'dynamic_field');
             }
         }
         $before = [];
@@ -378,7 +381,7 @@ final class Elementor
         }
         if ($field === 'image') {
             if (!is_int($value) || $value < 1 || !wp_attachment_is_image($value) || !current_user_can('read_post', $value)) {
-                self::deny('Choose an accessible existing image attachment.');
+                self::deny('Choose an accessible existing image attachment.', 'invalid_image');
             }
             $settings['image'] = array_merge($settings['image'] ?? [], ['id' => $value,'url' => wp_get_attachment_url($value)]);
         } elseif ($field === 'link') {
@@ -427,7 +430,7 @@ final class Elementor
     {
         $name = substr($full_name, strlen(self::PREFIX));
         if (!self::can($name, $input)) {
-            self::deny('Your WordPress user cannot make this Elementor change.');
+            self::deny('Your WordPress user cannot make this Elementor change.', 'permission');
         }
         if ($name === 'create-document') {
             $elements = [];
@@ -437,7 +440,7 @@ final class Elementor
                 $seen = [];
                 self::nodes($elements, static function ($node): void {
                     if (!\Elementor\Plugin::$instance->elements_manager->create_element_instance($node)) {
-                        self::deny('A source widget is unavailable. Restore its add-on before copying this template.');
+                        self::deny('A source widget is unavailable. Restore its add-on before copying this template.', 'widget_missing');
                     }
                 }, $seen);
             } else {
@@ -470,7 +473,7 @@ final class Elementor
             $input['post_id'] = (int)$data['post_id'];
             $state = self::state($input['post_id']);
             if ($input['version'] !== $data['version']) {
-                self::deny('Use the original update’s saved version for undo.');
+                self::deny('Use the original update’s saved version for undo.', 'version_changed');
             }
             $elements = $state['elements'];
             $undo = $data['undo'];
@@ -539,7 +542,7 @@ final class Elementor
                 }
             }, $seen);
             if (count($matched) !== count($changes)) {
-                self::deny('A selected widget no longer exists. Read the document again.');
+                self::deny('A selected widget no longer exists. Read the document again.', 'widget_missing');
             }
             if (strlen(self::encode($undo)) > 50000) {
                 self::deny('The recovery evidence is too large for one change. Edit fewer fields at a time.');
@@ -547,7 +550,7 @@ final class Elementor
             $plan = ['name' => $name,'state' => $state,'elements' => $elements,'undo' => $undo,'input' => $input];
         }
         if (!hash_equals($plan['state']['version'], $input['version'])) {
-            self::deny('This document changed. Read it again before editing.');
+            self::deny('This document changed. Read it again before editing.', 'version_changed');
         }
         self::editable_now($plan['state']);
         return $plan;
@@ -558,11 +561,11 @@ final class Elementor
         $lock = get_post_meta($state['id'], '_edit_lock', true);
         $parts = is_string($lock) ? explode(':', $lock) : [];
         if ((int)($parts[0] ?? 0) > time() - 150) {
-            self::deny('This document is open in an editor. Save and close it before changing it through the assistant.');
+            self::deny('This document is open in an editor. Save and close it before changing it through the assistant.', 'editor_open');
         }
         $autosave = $state['document']->get_newer_autosave();
         if ($autosave) {
-            self::deny('There is a newer Elementor autosave. Save or discard it in the editor first.');
+            self::deny('There is a newer Elementor autosave. Save or discard it in the editor first.', 'newer_autosave');
         }
     }
 
@@ -575,7 +578,7 @@ final class Elementor
                 'description' => 'Only the selected document fields change. Shared global styles affect their referencing pages.','risk' => 'publish',
                 'input' => self::encode($input),'post_id' => $plan['state']['id'] ?? null]];
         } catch (\Throwable$error) {
-            return self::fail('elementor_conflict', $error->getMessage());
+            return self::fail($name, true, $error);
         }
     }
 
@@ -588,7 +591,7 @@ final class Elementor
             $plan = self::prepare($name, $input);
             $id = $plan['state']['id'] ?? 0;
             if ($id && !self::acquire($id)) {
-                self::deny('This Elementor document is busy. Try again shortly.');
+                self::deny('This Elementor document is busy. Try again shortly.', 'document_busy');
             }
             $plan = self::prepare($name, $input);
             self::$writing = true;
@@ -599,7 +602,7 @@ final class Elementor
                     ['post_title' => $input['title'],'post_status' => 'draft','post_type' => ($input['kind'] ?? 'page') === 'template' ? 'elementor_library' : 'page','post_author' => get_current_user_id()]
                 );
                 if (is_wp_error($document) || !$document) {
-                    self::deny('Elementor could not create the draft. Check the site before retrying.');
+                    self::deny('Elementor could not create the draft. Check the site before retrying.', 'save_unconfirmed');
                 }
                 $id = (int)$document->get_main_id();
                 $elements = $plan['elements'];
@@ -611,11 +614,11 @@ final class Elementor
                     $document->set_is_saving($was);
                 }
                 if (!$document->save(['elements' => $elements])) {
-                    self::deny('Elementor could not confirm saving the new draft.');
+                    self::deny('Elementor could not confirm saving the new draft.', 'save_unconfirmed');
                 }
                 $saved = self::state($id);
                 if ($saved['post']->post_status !== 'draft' || self::encode($saved['elements']) !== self::encode($normal)) {
-                    self::deny('The saved draft differs from the prepared document. Inspect it before trying again.');
+                    self::deny('The saved draft differs from the prepared document. Inspect it before trying again.', 'saved_content_changed');
                 }
                 $result = ['post_id' => $id,'status' => $saved['post']->post_status,'version' => $saved['version'],'edit_url' => admin_url('post.php?post=' . $id . '&action=elementor')];
             } else {
@@ -640,20 +643,20 @@ final class Elementor
                 }
                 // Recheck after native normalization/hooks, immediately before persistence.
                 if (self::state($id, isset($plan['settings']))['version'] !== $input['version']) {
-                    self::deny('This document changed during preparation. Read it again.');
+                    self::deny('This document changed during preparation. Read it again.', 'version_changed');
                 }
                 Operations::$mutation_started = true;
                 if (!$document->save($payload)) {
-                    self::deny('Elementor did not confirm the save. Check the document before retrying.');
+                    self::deny('Elementor did not confirm the save. Check the document before retrying.', 'save_unconfirmed');
                 }
                 $saved = self::state($id, isset($plan['settings']));
                 if ($saved['post']->post_status !== $state['post']->post_status || (isset($plan['elements']) && self::encode($saved['elements']) !== self::encode($normal))) {
-                    self::deny('The native save differed from the prepared document. Review it in WordPress; do not repeat the change.');
+                    self::deny('The native save differed from the prepared document. Review it in WordPress; do not repeat the change.', 'saved_content_changed');
                 }
                 if (isset($plan['settings'])) {
                     foreach (['system_colors','custom_colors','system_typography','custom_typography'] as $key) {
                         if (isset($plan['settings'][$key]) && self::encode($saved['settings'][$key] ?? []) !== self::encode($plan['settings'][$key])) {
-                            self::deny('Shared styles could not be confirmed. Review Elementor before retrying.');
+                            self::deny('Shared styles could not be confirmed. Review Elementor before retrying.', 'save_unconfirmed');
                         }
                     }
                 }
@@ -662,7 +665,7 @@ final class Elementor
             }
             return ['state' => 'succeeded','actions_used' => 1,'result' => ['data_json' => self::encode($result)]];
         } catch (\Throwable$error) {
-            return self::fail(Operations::$mutation_started ? 'elementor_change_unconfirmed' : 'elementor_conflict', $error->getMessage());
+            return self::fail($name, false, $error);
         } finally {
             self::$writing = false;
             if ($id) {

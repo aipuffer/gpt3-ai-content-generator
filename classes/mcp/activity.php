@@ -146,6 +146,18 @@ final class Activity
             $message = ($diagnostic['execution']['lock_result'] ?? '') === 'database_error'
                 ? __('WordPress could not acquire its execution lock because the database lock query failed. Nothing ran and no action was charged.', 'gpt3-ai-content-generator')
                 : __('The website was busy and this request did not run. No action was charged. Let the current request finish before starting another.', 'gpt3-ai-content-generator');
+        } elseif ($code === 'previous_write_needs_review') {
+            $message = __('This request did not run. Check the earlier change in WordPress before allowing another change. Reads are still available.', 'gpt3-ai-content-generator');
+        } elseif (in_array($code, ['gutenberg_failed', 'elementor_conflict', 'elementor_change_unconfirmed'], true)) {
+            if (($response['state'] ?? '') === 'unknown' || $code === 'elementor_change_unconfirmed') {
+                $message = __('The save is unconfirmed. Check the original operation and inspect the document before making another change.', 'gpt3-ai-content-generator');
+            } elseif (in_array($diagnostic['editor_reason'] ?? '', ['editor_open', 'newer_autosave', 'version_changed', 'document_busy'], true)) {
+                $message = __('Finish any open edits and check for newer saves. Ask the assistant to read the latest document before editing.', 'gpt3-ai-content-generator');
+            } elseif (($diagnostic['editor_reason'] ?? '') === 'generateblocks_unavailable') {
+                $message = __('GenerateBlocks is unavailable. Use supported WordPress blocks for a new layout.', 'gpt3-ai-content-generator');
+            } else {
+                $message = __('Ask the assistant to check the document editor and the supported fields on this site before trying again.', 'gpt3-ai-content-generator');
+            }
         } elseif ($code === 'unsupported_post_type') {
             $message = __('This content tool supports ordinary posts and pages only. For custom content types such as directory listings or events, ask the assistant to discover native plugin actions or registered REST routes.', 'gpt3-ai-content-generator');
         } elseif (in_array($code, ['rest_error', 'permission_denied', 'outcome_unknown'], true) && is_int($diagnostic['rest_status'] ?? null)

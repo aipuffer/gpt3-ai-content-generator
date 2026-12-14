@@ -5,6 +5,7 @@ namespace WPAICG\Mcp;
 if (!defined('ABSPATH')) { exit; }
 
 require_once __DIR__ . '/recipe-card.php';
+require_once __DIR__ . '/editor-refusal.php';
 
 final class Content
 {
@@ -570,10 +571,18 @@ final class Content
             'permission_callback' => static function (): bool { return current_user_can('edit_posts') || current_user_can('edit_pages'); },
             'execute_callback' => [self::class, 'sitemaps'],
         ]);
-        $layout = ['type' => 'string', 'maxLength' => 200000, 'description' => 'JSON array of nodes. Each node has block: paragraph, heading, group, columns, column, buttons, button, list, list-item, quote, image, separator or spacer. Use text for plain text OR html for safe inline formatting in paragraph/heading/list-item (a, strong, em, b, i, code, s, del, mark, sub, sup, br). No outer p/h/li tags in html. heading: level 1–6. button: url. image: media_id and optional alt. spacer: height in pixels. list: optional ordered boolean. Containers use children (array of nodes). Columns contain column nodes, buttons contain button nodes, lists contain list-item nodes. Active GenerateBlocks v2 additionally accepts block: generateblocks/container (children), generateblocks/text (text OR html, optional level 1–6), generateblocks/button (text,url), generateblocks/image (media_id,alt). Optional style: background/color #RRGGBB, padding 0–160, font_size 12–96, align left/center/right; containers also gap 0–80 and columns 1–4, stacking on mobile. Buttons default to 12px padding; explicit padding 0 is supported. Images start on their own line. No raw CSS, attributes, dynamic tags or executable blocks. Example: [{"block":"generateblocks/container","style":{"columns":3,"gap":24},"children":[{"block":"generateblocks/text","level":2,"text":"Services"}]}].'];
-        $edits = ['type' => 'string', 'maxLength' => 200000, 'description' => 'JSON array of 1–100 edits against the original version. Inline edit: {"op":"replace_inline","path":[0],"find":"exact existing text or balanced inline HTML","replace":"new text or safe inline HTML"}. path is the zero-based index path in get-document blocks_json, including unnamed freeform nodes; descend through innerBlocks. find must occur exactly once inside that paragraph, heading or leaf list-item, never inside a tag attribute. Preserve existing links/formatting when translating. Add new top-level blocks with {"op":"prepend_blocks","blocks":[layout nodes]} or {"op":"append_blocks","blocks":[layout nodes]}. Unchanged blocks, attributes, wrappers and whitespace are preserved byte-for-byte. No removal/reordering or changes to unsupported/synced blocks. Active GenerateBlocks v2 also supports replace_inline on static generateblocks/text inside static generateblocks/element containers. Update an existing anchor: {"op":"generateblocks_set_link","path":[0,2],"url":"https://example.org/book/","find":"Contact us","replace":"Book a visit"}; find/replace are optional together. Replace an existing generateblocks/media image using {"op":"generateblocks_replace_image","path":[0,3],"media_id":123,"alt":"New image description"}; use an existing accessible Media Library ID. Keeps layout/CSS and unrelated fields. No dynamic tags/bindings, icons, query loops or synced templates. Other third-party blocks stay unsupported. Do not use layout_json or replace_layout for partial edits.'];
+        $generateblocks = class_exists('GenerateBlocks_Save_Gate')
+            && \WP_Block_Type_Registry::get_instance()->is_registered('generateblocks/element')
+            && \WP_Block_Type_Registry::get_instance()->is_registered('generateblocks/text')
+            && \WP_Block_Type_Registry::get_instance()->is_registered('generateblocks/media');
+        $layout = ['type' => 'string', 'maxLength' => 200000, 'description' => 'Nonempty JSON array, up to 100 nodes total and eight nested levels. Use block names without core/. Each node has block: paragraph, heading, group, columns, column, buttons, button, list, list-item, quote, image, separator or spacer. Use text for plain text (up to 10,000 characters) OR html for safe inline formatting in paragraph/heading/list-item (a, strong, em, b, i, code, s, del, mark, sub, sup, br). No outer p/h/li tags in html. heading: level 1–6. button: url. image: media_id and optional alt. spacer: integer height 1–1000 pixels. list: optional ordered boolean. Containers use children (array of nodes). Columns contain column nodes, buttons contain button nodes, lists contain list-item nodes. Core nodes do not take style or attributes. Example: [{"block":"heading","level":2,"text":"Services"},{"block":"paragraph","text":"What we do"}].'];
+        $edits = ['type' => 'string', 'maxLength' => 200000, 'description' => 'JSON array of 1–100 edits against the original version. Inline edit: {"op":"replace_inline","path":[0],"find":"exact existing text or balanced inline HTML","replace":"new text or safe inline HTML"}. path is the zero-based index path in get-document blocks_json, including unnamed freeform nodes; descend through innerBlocks. find must occur exactly once inside that paragraph, heading or leaf list-item, never inside a tag attribute. Preserve existing links/formatting when translating. Add new top-level blocks with {"op":"prepend_blocks","blocks":[layout nodes]} or {"op":"append_blocks","blocks":[layout nodes]}. Unchanged blocks, attributes, wrappers and whitespace are preserved byte-for-byte. No removal/reordering or changes to unsupported/synced blocks.'];
         $copy_edits = $edits;
-        $copy_edits['description'] = strstr($edits['description'], ' Active GenerateBlocks', true);
+        if ($generateblocks) {
+            $layout['description'] .= ' Active GenerateBlocks v2 additionally accepts block: generateblocks/container (children), generateblocks/text (text OR html, optional level 1–6), generateblocks/button (text,url), generateblocks/image (media_id,alt). Optional style: background/color #RRGGBB, padding 0–160, font_size 12–96, align left/center/right; containers also gap 0–80 and columns 1–4, stacking on mobile. Buttons default to 12px padding; explicit padding 0 is supported. Images start on their own line. No raw CSS, attributes, dynamic tags or executable blocks. Example: [{"block":"generateblocks/container","style":{"columns":3,"gap":24},"children":[{"block":"generateblocks/text","level":2,"text":"Services"}]}].';
+            $edits['description'] .= ' Active GenerateBlocks v2 also supports replace_inline on static generateblocks/text inside static generateblocks/element containers. Update an existing anchor: {"op":"generateblocks_set_link","path":[0,2],"url":"https://example.org/book/","find":"Contact us","replace":"Book a visit"}; find/replace are optional together. Replace an existing generateblocks/media image using {"op":"generateblocks_replace_image","path":[0,3],"media_id":123,"alt":"New image description"}; use an existing accessible Media Library ID. Keeps layout/CSS and unrelated fields. No dynamic tags/bindings, icons, query loops or synced templates.';
+        }
+        $edits['description'] .= ' Do not use layout_json or replace_layout for partial edits.';
         $copy_edits['description'] .= ' With source_pattern_id, use paths from get-pattern. replace_inline also supports static Kadence Advanced Text and supported core text inside Kadence Row Layout/Section. Fill a core Image or Kadence Image (Adv) with {"op":"replace_image","path":[0,0,1],"media_id":123,"alt":"Sliced apples"}. Use a single unlinked image or supported empty slot. Alt defaults to the attachment alt text. Pattern copies support only inline and image edits. For Feast-style process shots, pair each photo with the paragraph or leaf list-item in its own column. Use the saved list numbering. Leave missing photo slots as saved.';
         $id = ['type' => 'integer', 'minimum' => 1, 'description' => 'An editable ordinary WordPress post or page ID. Custom post types, including GeoDirectory listings/events, are not supported by this document tool. Discover native plugin abilities or registered REST routes instead; never infer a route from a post-type name.'];
         $pattern_id = ['type' => 'integer', 'minimum' => 1, 'description' => 'An editable saved unsynced WordPress pattern ID. Find it in WordPress Patterns or search the native wp/v2/blocks collection with context=edit.'];
@@ -591,7 +600,15 @@ final class Content
                 'replace_layout' => ['type' => 'boolean', 'description' => 'Set true only when the user intends to replace the entire document. This is not a partial edit; existing block attributes and unlisted blocks will be removed.']], ['post_id', 'version']],
         ];
         foreach ($definitions as $action => [$read, $label, $properties, $required]) {
-            $description = $label . '. Ordinary posts/pages only; custom types such as GeoDirectory listings/events require native plugin abilities or registered REST routes. Never infer routes from post-type names' . (in_array($action, ['get-document', 'update-document'], true) ? '. Read all blocks with get-document first. Active GenerateBlocks v2: edits_json supports static text, anchor label/link and existing Media Library image replacement; see field examples. Keeps existing containers, CSS and responsive styles. No dynamic bindings, icons, query loops or synced blocks. Older installed schemas may not offer these edits.' : '. Build new core or active GenerateBlocks v2 pages with typed layout_json container/text/button/image nodes and bounded styles; see field examples. GenerateBlocks grids stack on mobile. No raw CSS, dynamic tags or global templates. Validate first and verify native editor and public output.') . ' On 2.5.15+ use edits_json for small inline edits, translations and adding summary/FAQ blocks; safe inline links/bold are supported. Create with source_post_id + source_version to update/translate into a separate draft, leaving the source unchanged. Discover and follow this offered schema even when older guidance describes plain-text-only layouts. Read results use the WordPress block tree, NOT layout_json input nodes. Large reads return blocks_json_chunk and next_offset; collect every page using its version before parsing. Whole-layout replacement via layout_json still requires replace_layout:true and a fresh version; never use it for a small edit or rebuild unsupported blocks. Title, author and status are preserved on update. Create makes a draft. Supported blocks: ' . implode(', ', self::BLOCKS) . '.';
+            $description = $label . '. Ordinary posts/pages only; custom types such as GeoDirectory listings/events require native plugin abilities or registered REST routes. Never infer routes from post-type names.';
+            if (in_array($action, ['get-document', 'update-document'], true)) {
+                $description .= ' Read all blocks with get-document first.';
+                if ($generateblocks) { $description .= ' Active GenerateBlocks v2 supports targeted text, links and Media Library image edits. Preserve containers, CSS and responsive styles.'; }
+            } else {
+                $description .= ' Start with the core example in layout_json. Validate the complete layout before creating a draft. Correct a rejected block before retrying. Verify editor and public output.';
+                if ($generateblocks) { $description .= ' Active GenerateBlocks v2 supports typed container/text/button/image nodes with bounded styles.'; }
+            }
+            $description .= ' On 2.5.15+ use edits_json for small inline edits, translations and adding summary/FAQ blocks; safe inline links/bold are supported. Create with source_post_id + source_version to update/translate into a separate draft, leaving the source unchanged. Discover and follow this offered schema even when older guidance describes plain-text-only layouts. Read results use the WordPress block tree, NOT layout_json input nodes. Large reads return blocks_json_chunk and next_offset; collect every page using its version before parsing. Whole-layout replacement via layout_json still requires replace_layout:true and a fresh version; never use it for a small edit or rebuild unsupported blocks. Title, author and status are preserved on update. Create makes a draft. Supported blocks: ' . implode(', ', self::BLOCKS) . '.';
             if ($action === 'get-pattern') {
                 $description = 'Read an editable saved unsynced pattern. Returns its version and native block tree for a separate draft with gutenberg-create-document. For a large result, concatenate all blocks_json_chunk pages with the same version. Identify the pattern in WordPress or search the native wp/v2/blocks collection with context=edit. Synced patterns are refused.';
             } elseif ($action === 'create-document') {
@@ -657,7 +674,8 @@ final class Content
     public static function complete_audit(array $row, object $completion): bool
     {
         $args = json_decode($row['args'] ?? '', true);
-        $prepared = json_decode($row['response'] ?? '', true)['result']['audit_request'] ?? null;
+        $original = json_decode($row['response'] ?? '', true);
+        $prepared = $original['result']['audit_request'] ?? null;
         if ($row['tool'] !== 'read_ability' || ($args['name'] ?? '') !== 'ai-puffer/audit-page' || !is_array($prepared)) { return false; }
         $response = json_decode(wp_json_encode($completion), true);
         if (!is_array($response) || count(array_diff(array_keys($response), ['state','actions_used','result','error'])) || strlen(wp_json_encode($response)) > 80000) { return false; }
@@ -673,6 +691,10 @@ final class Content
             if (!in_array($response['error']['code'] ?? '', ['audit_disabled','audit_account_limit','audit_busy','audit_timeout','audit_rate_limited','audit_unavailable','audit_invalid_response','audit_page_unavailable','invalid_inspection_url','inspection_not_active'], true)
                 || !is_string($response['error']['message'] ?? null) || strlen($response['error']['message']) > 600) { return false; }
         } else { return false; }
+        // Completion replaces the prepared response. Retain only the original site's reporting marker.
+        if (($original['operation_diagnostics']['ability_reporting'] ?? '') === 'all') {
+            $response['operation_diagnostics'] = ['ability_name' => 'ai-puffer/audit-page', 'ability_phase' => 'callback', 'ability_reporting' => 'all'];
+        }
         global $wpdb;
         $table = Schema::table('operations');
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Existing allowlisted journal table; compare-and-set the exact prepared response and operation.
@@ -1682,39 +1704,39 @@ final class Content
     private static function unlocked(int $id): void
     {
         require_once ABSPATH . 'wp-admin/includes/post.php';
-        if (wp_check_post_lock($id)) { throw new \InvalidArgumentException('This document is being edited by another user.'); }
+        if (wp_check_post_lock($id)) { throw new EditorRefusal('editor_open', 'This document is being edited by another user.'); }
         $post = get_post($id);
         $autosave = wp_get_post_autosave($id);
-        if ($post && $autosave && $autosave->post_modified_gmt > $post->post_modified_gmt) { throw new \InvalidArgumentException('A newer editor autosave exists. Resolve it in WordPress before replacing the layout.'); }
+        if ($post && $autosave && $autosave->post_modified_gmt > $post->post_modified_gmt) { throw new EditorRefusal('newer_autosave', 'A newer editor autosave exists. Resolve it in WordPress before replacing the layout.'); }
     }
 
     private static function text($value): string
     {
-        if (!is_string($value) || mb_strlen($value) > 10000) { throw new \InvalidArgumentException('Use plain text of at most 10,000 characters per block.'); }
+        if (!is_string($value) || mb_strlen($value) > 10000) { throw new EditorRefusal('text_limit', 'Use plain text of at most 10,000 characters per block.'); }
         return esc_html($value);
     }
 
     /** Refuse rather than silently strip formatting or executable input, regardless of unfiltered_html. */
     private static function inline_html($html): string
     {
-        if (!is_string($html) || strlen($html) > 20000) { throw new \InvalidArgumentException('Inline HTML must be at most 20,000 bytes.'); }
+        if (!is_string($html) || strlen($html) > 20000) { throw new EditorRefusal('text_limit', 'Inline HTML must be at most 20,000 bytes.'); }
         $allowed = array_fill_keys(['strong', 'em', 'b', 'i', 'code', 's', 'del', 'mark', 'sub', 'sup', 'br'], []);
         $allowed['a'] = ['href' => true, 'title' => true, 'rel' => true, 'target' => true];
-        if (wp_kses($html, $allowed, ['http', 'https', 'mailto', 'tel']) !== $html) { throw new \InvalidArgumentException('Use only safe inline tags and ordinary links; unsafe or unsupported markup is not saved.'); }
+        if (wp_kses($html, $allowed, ['http', 'https', 'mailto', 'tel']) !== $html) { throw new EditorRefusal('inline_markup', 'Use only safe inline tags and ordinary links; unsafe or unsupported markup is not saved.'); }
         $stack = [];
         foreach (wp_html_split($html) as $part) {
             if ($part === '' || $part[0] !== '<') { continue; }
-            if (!preg_match('~^<(/?)([a-z]+)\b[^>]*>$~isD', $part, $tag) || !isset($allowed[strtolower($tag[2])])) { throw new \InvalidArgumentException('Use balanced supported inline HTML.'); }
+            if (!preg_match('~^<(/?)([a-z]+)\b[^>]*>$~isD', $part, $tag) || !isset($allowed[strtolower($tag[2])])) { throw new EditorRefusal('inline_markup', 'Use balanced supported inline HTML.'); }
             $name = strtolower($tag[2]);
             if ($name === 'br' && !$tag[1]) { continue; }
             if ($tag[1]) {
-                if (array_pop($stack) !== $name) { throw new \InvalidArgumentException('Inline tags must be balanced.'); }
+                if (array_pop($stack) !== $name) { throw new EditorRefusal('inline_markup', 'Inline tags must be balanced.'); }
             } else {
-                if ($name === 'a' && in_array('a', $stack, true)) { throw new \InvalidArgumentException('Links cannot be nested.'); }
+                if ($name === 'a' && in_array('a', $stack, true)) { throw new EditorRefusal('inline_markup', 'Links cannot be nested.'); }
                 $stack[] = $name;
             }
         }
-        if ($stack) { throw new \InvalidArgumentException('Inline tags must be balanced.'); }
+        if ($stack) { throw new EditorRefusal('inline_markup', 'Inline tags must be balanced.'); }
         return $html;
     }
 
@@ -1773,10 +1795,10 @@ final class Content
             }
             $keys = ['replace_inline' => ['op','path','find','replace'], 'generateblocks_set_link' => ['op','path','url','find','replace'], 'generateblocks_replace_image' => ['op','path','media_id','alt']];
             if ($pattern) { $keys['replace_image'] = ['op', 'path', 'media_id', 'alt']; }
-            if (!isset($keys[$op]) || array_diff(array_keys($edit), $keys[$op])) { throw new \InvalidArgumentException('Unsupported document edit.'); }
+            if (!isset($keys[$op]) || array_diff(array_keys($edit), $keys[$op])) { throw new EditorRefusal('invalid_mode', 'Unsupported document edit.'); }
             $path = $edit['path'] ?? null;
-            if (!is_array($path) || !$path || count($path) > 9 || array_keys($path) !== range(0, count($path) - 1)) { throw new \InvalidArgumentException('Use a block index path from the current document or pattern read.'); }
-            foreach ($path as $part) { if (!is_int($part) || $part < 0) { throw new \InvalidArgumentException('Block path indexes must be nonnegative integers.'); } }
+            if (!is_array($path) || !$path || count($path) > 9 || array_keys($path) !== range(0, count($path) - 1)) { throw new EditorRefusal('edit_target', 'Use a block index path from the current document or pattern read.'); }
+            foreach ($path as $part) { if (!is_int($part) || $part < 0) { throw new EditorRefusal('edit_target', 'Block path indexes must be nonnegative integers.'); } }
             $range = $ranges[implode('.', $path)] ?? null;
             $name = $range['block']['blockName'] ?? '';
             $gb = in_array($name, ['generateblocks/text', 'generateblocks/media'], true);
@@ -1812,7 +1834,7 @@ final class Content
             if (!preg_match('~^(\s*<(' . $tags . ')\b[^>]*>)([\s\S]*)(</\2>\s*)$~iD', $html, $parts)) { throw new \InvalidArgumentException('The block wrapper cannot be preserved safely.'); }
             if ($gb && strtolower($parts[2]) !== ($range['block']['attrs']['tagName'] ?? '')) { throw new \InvalidArgumentException('The GenerateBlocks tag does not match its saved settings.'); }
             $find = self::inline_html($edit['find'] ?? null); $replace = self::inline_html($edit['replace'] ?? null);
-            if ($find === '' || substr_count($parts[3], $find) !== 1) { throw new \InvalidArgumentException('find must match exactly once inside the selected block. Read it again.'); }
+            if ($find === '' || substr_count($parts[3], $find) !== 1) { throw new EditorRefusal('edit_match', 'find must match exactly once inside the selected block. Read it again.'); }
             $at = strpos($parts[3], $find); $cursor = 0;
             foreach (wp_html_split($parts[3]) as $part) {
                 $end = $cursor + strlen($part);
@@ -1846,7 +1868,7 @@ final class Content
         $image = is_string($size) ? wp_get_attachment_image_src($id, $size) : false;
         $alt = $edit['alt'] ?? sanitize_text_field((string) get_post_meta($id, '_wp_attachment_image_alt', true));
         if (!$image || !is_string($alt) || strlen($alt) > 10000 || sanitize_text_field($alt) !== $alt) {
-            throw new \InvalidArgumentException('Use an available image and plain alt text.');
+            throw new EditorRefusal('invalid_image', 'Use an available image and plain alt text.');
         }
         if ($block['blockName'] === 'core/image' && trim($html) === ''
             && !array_diff(array_keys($attrs), ['sizeSlug', 'linkDestination']) && ($attrs['linkDestination'] ?? 'none') === 'none') {
@@ -1911,7 +1933,7 @@ final class Content
                 || !in_array(get_post_mime_type($id), ['image/jpeg','image/png','image/gif','image/webp','image/avif'], true)) { throw new \InvalidArgumentException('Choose an accessible existing raster image from this site’s Media Library.'); }
             $image = wp_get_attachment_image_src($id, 'full');
             $alt = $edit['alt'] ?? ($attrs['htmlAttributes']['alt'] ?? '');
-            if (!$image || !is_string($alt) || strlen($alt) > 10000 || sanitize_text_field($alt) !== $alt || strpos($alt, '{{') !== false) { throw new \InvalidArgumentException('Use plain image alt text.'); }
+            if (!$image || !is_string($alt) || strlen($alt) > 10000 || sanitize_text_field($alt) !== $alt || strpos($alt, '{{') !== false) { throw new EditorRefusal('invalid_image', 'Use plain image alt text.'); }
             $attrs['mediaId'] = $id;
             foreach (['src' => $image[0], 'width' => $image[1], 'height' => $image[2], 'alt' => $alt] as $key => $value) {
                 $attrs['htmlAttributes'][$key] = $value; $tag->set_attribute($key, $value);
@@ -1931,16 +1953,17 @@ final class Content
     /** Typed GenerateBlocks construction; CSS is generated only from bounded values. */
     private static function generateblocks_node(array $node, int $depth, int &$count): array
     {
-        if (++$count > 100 || $depth > 8) { throw new \InvalidArgumentException('Use at most 100 blocks nested eight levels.'); }
+        if (++$count > 100 || $depth > 8) { throw new EditorRefusal('block_limit', 'Use at most 100 blocks nested eight levels.'); }
         $kind = substr($node['block'], strlen('generateblocks/'));
         $fields = ['container' => ['children'], 'text' => ['text','html','level'], 'button' => ['text','url'], 'image' => ['media_id','alt']];
-        if (!isset($fields[$kind]) || array_diff(array_keys($node), array_merge(['block','style'], $fields[$kind]))) { throw new \InvalidArgumentException('Use typed GenerateBlocks container, text, button or image nodes.'); }
+        if (!isset($fields[$kind])) { throw new EditorRefusal('unsupported_block', 'Use typed GenerateBlocks container, text, button or image nodes.'); }
+        if (array_diff(array_keys($node), array_merge(['block','style'], $fields[$kind]))) { throw new EditorRefusal('unsupported_field', 'Use only the offered fields for this GenerateBlocks node.'); }
         $name = $kind === 'container' ? 'element' : ($kind === 'image' ? 'media' : 'text');
-        if (!class_exists('GenerateBlocks_Save_Gate') || !\WP_Block_Type_Registry::get_instance()->is_registered('generateblocks/' . $name)) { throw new \InvalidArgumentException('Active GenerateBlocks v2 is required.'); }
+        if (!class_exists('GenerateBlocks_Save_Gate') || !\WP_Block_Type_Registry::get_instance()->is_registered('generateblocks/' . $name)) { throw new EditorRefusal('generateblocks_unavailable', 'Active GenerateBlocks v2 is required.'); }
         $uid = substr(str_replace('-', '', wp_generate_uuid4()), 0, 8);
         $styles = []; $css = []; $mobile = [];
         $style = $node['style'] ?? [];
-        if (!is_array($style) || array_diff(array_keys($style), ['background','color','padding','gap','columns','font_size','align'])) { throw new \InvalidArgumentException('Use the offered style fields, not raw CSS.'); }
+        if (!is_array($style) || array_diff(array_keys($style), ['background','color','padding','gap','columns','font_size','align'])) { throw new EditorRefusal('unsupported_field', 'Use the offered style fields, not raw CSS.'); }
         foreach ($style as $key => $value) {
             if (in_array($key, ['background','color'], true)) {
                 if (!is_string($value) || !preg_match('/^#[a-f0-9]{6}$/iD', $value)) { throw new \InvalidArgumentException('Colours must use #RRGGBB.'); }
@@ -1969,17 +1992,17 @@ final class Content
         if ($kind === 'container') {
             $items = $node['children'] ?? null;
             if (!is_array($items) || !$items || array_keys($items) !== range(0, count($items)-1)) { throw new \InvalidArgumentException('A GenerateBlocks container needs children.'); }
-            foreach ($items as $item) { if (!is_array($item)) { throw new \InvalidArgumentException('Each child must be a block node.'); } $children[] = self::node($item, $depth + 1, $count); }
+            foreach ($items as $item) { if (!is_array($item)) { throw new EditorRefusal('invalid_nesting', 'Each child must be a block node.'); } $children[] = self::node($item, $depth + 1, $count); }
         } elseif ($kind === 'image') {
             $id = $node['media_id'] ?? null; $alt = $node['alt'] ?? (is_int($id) ? (string) get_post_meta($id, '_wp_attachment_image_alt', true) : '');
             if (!is_int($id) || !wp_attachment_is_image($id) || !current_user_can('read_post', $id) || !in_array(get_post_mime_type($id), ['image/jpeg','image/png','image/gif','image/webp','image/avif'], true)
-                || !is_string($alt) || sanitize_text_field($alt) !== $alt) { throw new \InvalidArgumentException('Use an accessible Media Library raster image and plain alt text.'); }
+                || !is_string($alt) || sanitize_text_field($alt) !== $alt) { throw new EditorRefusal('invalid_image', 'Use an accessible Media Library raster image and plain alt text.'); }
             $image = wp_get_attachment_image_src($id, 'full'); if (!$image) { throw new \InvalidArgumentException('The image source is unavailable.'); }
             $tag = 'img'; $attrs['mediaId'] = $id; $attrs['htmlAttributes'] = ['src' => $image[0], 'alt' => $alt];
             $styles['display'] = 'block'; $css['display'] = 'block'; $styles['maxWidth'] = '100%'; $styles['height'] = 'auto'; $css['max-width'] = '100%'; $css['height'] = 'auto';
             $html = '<img class="' . $class . '" src="' . esc_url($image[0]) . '" alt="' . esc_attr($alt) . '"/>';
         } else {
-            if (isset($node['html']) && array_key_exists('text', $node)) { throw new \InvalidArgumentException('Use text or html, not both.'); }
+            if (isset($node['html']) && array_key_exists('text', $node)) { throw new EditorRefusal('text_and_html', 'Use text or html, not both.'); }
             $inline = isset($node['html']) ? self::inline_html($node['html']) : self::text($node['text'] ?? '');
             if ($kind === 'button') {
                 $url = $node['url'] ?? null;
@@ -2014,10 +2037,11 @@ final class Content
     private static function node(array $node, int $depth, int &$count, string $parent = ''): array
     {
         if (is_string($node['block'] ?? null) && strpos($node['block'], 'generateblocks/') === 0) { return self::generateblocks_node($node, $depth, $count); }
-        if (++$count > 100 || $depth > 8 || !in_array($node['block'] ?? '', self::BLOCKS, true)) { throw new \InvalidArgumentException('Use at most 100 supported core blocks, nested at most eight levels.'); }
+        if (++$count > 100 || $depth > 8) { throw new EditorRefusal('block_limit', 'Use at most 100 supported core blocks, nested at most eight levels.'); }
+        if (!in_array($node['block'] ?? '', self::BLOCKS, true)) { throw new EditorRefusal('unsupported_block', 'Use a supported block from layout_json, without the core/ prefix.'); }
         $type = $node['block'];
         $required_parent = ['column' => 'columns', 'button' => 'buttons', 'list-item' => 'list'][$type] ?? null;
-        if ($required_parent && $parent !== $required_parent) { throw new \InvalidArgumentException(esc_html($type . ' must be inside ' . $required_parent . '.')); }
+        if ($required_parent && $parent !== $required_parent) { throw new EditorRefusal('invalid_nesting', esc_html($type . ' must be inside ' . $required_parent . '.')); }
         $fields = ['block'];
         if (in_array($type, ['paragraph', 'heading', 'list-item', 'button'], true)) { $fields[] = 'text'; }
         if (in_array($type, ['paragraph', 'heading', 'list-item'], true)) { $fields[] = 'html'; }
@@ -2028,22 +2052,22 @@ final class Content
         if ($type === 'list') { $fields[] = 'ordered'; }
         $container = in_array($type, ['group', 'columns', 'column', 'buttons', 'list', 'quote'], true);
         if ($container) { $fields[] = 'children'; }
-        if (array_diff(array_keys($node), $fields)) { throw new \InvalidArgumentException(esc_html('Unsupported fields in ' . $type . ' block.')); }
+        if (array_diff(array_keys($node), $fields)) { throw new EditorRefusal('unsupported_field', esc_html('Unsupported fields in ' . $type . ' block.')); }
         $attrs = []; $children = []; $html = '';
-        if (isset($node['html']) && array_key_exists('text', $node)) { throw new \InvalidArgumentException('Use either text or html, not both.'); }
+        if (isset($node['html']) && array_key_exists('text', $node)) { throw new EditorRefusal('text_and_html', 'Use either text or html, not both.'); }
         $inline = isset($node['html']) ? self::inline_html($node['html']) : self::text($node['text'] ?? '');
         if ($container) {
-            if (!isset($node['children']) || !is_array($node['children']) || array_keys($node['children']) !== range(0, count($node['children']) - 1)) { throw new \InvalidArgumentException('A container needs a nonempty children array.'); }
+            if (!isset($node['children']) || !is_array($node['children']) || array_keys($node['children']) !== range(0, count($node['children']) - 1)) { throw new EditorRefusal('invalid_nesting', 'A container needs a nonempty children array.'); }
             foreach ($node['children'] as $child) {
-                if (!is_array($child)) { throw new \InvalidArgumentException('Each child must be a block node.'); }
+                if (!is_array($child)) { throw new EditorRefusal('invalid_nesting', 'Each child must be a block node.'); }
                 $expected = ['columns' => 'column', 'buttons' => 'button', 'list' => 'list-item'][$type] ?? null;
-                if ($expected && ($child['block'] ?? null) !== $expected) { throw new \InvalidArgumentException(esc_html($type . ' may contain only ' . $expected . ' blocks.')); }
+                if ($expected && ($child['block'] ?? null) !== $expected) { throw new EditorRefusal('invalid_nesting', esc_html($type . ' may contain only ' . $expected . ' blocks.')); }
                 $children[] = self::node($child, $depth + 1, $count, $type);
             }
             if (in_array($type, ['columns', 'buttons'], true)) { $tag = 'div'; $class = 'wp-block-' . $type; }
             elseif ($type === 'quote') { $tag = 'blockquote'; $class = 'wp-block-quote'; }
             elseif ($type === 'list') {
-                if (isset($node['ordered']) && !is_bool($node['ordered'])) { throw new \InvalidArgumentException('ordered must be a boolean.'); }
+                if (isset($node['ordered']) && !is_bool($node['ordered'])) { throw new EditorRefusal('invalid_value', 'ordered must be a boolean.'); }
                 $tag = !empty($node['ordered']) ? 'ol' : 'ul'; $class = 'wp-block-list';
                 if (!empty($node['ordered'])) { $attrs['ordered'] = true; }
             } else { $tag = 'div'; $class = 'wp-block-' . $type; }
@@ -2057,25 +2081,25 @@ final class Content
             case 'paragraph': $html = '<p>' . $inline . '</p>'; break;
             case 'heading':
                 $level = $node['level'] ?? 2;
-                if (!is_int($level) || $level < 1 || $level > 6) { throw new \InvalidArgumentException('Heading level must be 1–6.'); }
+                if (!is_int($level) || $level < 1 || $level > 6) { throw new EditorRefusal('invalid_value', 'Heading level must be 1–6.'); }
                 if ($level !== 2) { $attrs['level'] = $level; }
                 $html = '<h' . $level . ' class="wp-block-heading">' . $inline . '</h' . $level . '>'; break;
             case 'list-item': $html = '<li>' . $inline . '</li>'; break;
             case 'button':
                 $url = $node['url'] ?? '';
-                if (!is_string($url) || $url === '' || esc_url_raw($url, ['http', 'https', 'mailto', 'tel']) !== $url) { throw new \InvalidArgumentException('Use a valid button URL.'); }
+                if (!is_string($url) || $url === '' || esc_url_raw($url, ['http', 'https', 'mailto', 'tel']) !== $url) { throw new EditorRefusal('invalid_value', 'Use a valid button URL.'); }
                 $html = '<div class="wp-block-button"><a class="wp-block-button__link wp-element-button" href="' . esc_url($url) . '">' . self::text($node['text'] ?? '') . '</a></div>'; break;
             case 'image':
                 $id = $node['media_id'] ?? 0;
-                if (!is_int($id) || !wp_attachment_is_image($id) || !current_user_can('read_post', $id)) { throw new \InvalidArgumentException('Choose an accessible existing image ID.'); }
+                if (!is_int($id) || !wp_attachment_is_image($id) || !current_user_can('read_post', $id)) { throw new EditorRefusal('invalid_image', 'Choose an accessible existing image ID.'); }
                 $image = wp_get_attachment_image_src($id, 'full');
-                if (!$image || !is_string($node['alt'] ?? '')) { throw new \InvalidArgumentException('The image or alt text is unavailable.'); }
+                if (!$image || !is_string($node['alt'] ?? '')) { throw new EditorRefusal('invalid_image', 'The image or alt text is unavailable.'); }
                 $attrs = ['id' => $id, 'sizeSlug' => 'full', 'linkDestination' => 'none'];
                 $html = '<figure class="wp-block-image size-full"><img src="' . esc_url($image[0]) . '" alt="' . esc_attr($node['alt'] ?? get_post_meta($id, '_wp_attachment_image_alt', true)) . '" class="wp-image-' . $id . '"/></figure>'; break;
             case 'separator': $html = '<hr class="wp-block-separator has-alpha-channel-opacity"/>'; break;
             case 'spacer':
                 $height = $node['height'] ?? 100;
-                if (!is_int($height) || $height < 1 || $height > 1000) { throw new \InvalidArgumentException('Spacer height must be 1–1000 pixels.'); }
+                if (!is_int($height) || $height < 1 || $height > 1000) { throw new EditorRefusal('invalid_value', 'Spacer height must be 1–1000 pixels.'); }
                 $attrs['height'] = $height . 'px'; $html = '<div style="height:' . $height . 'px" aria-hidden="true" class="wp-block-spacer"></div>'; break;
         }
         return ['blockName' => 'core/' . $type, 'attrs' => $attrs, 'innerBlocks' => [], 'innerHTML' => $html, 'innerContent' => [$html]];
@@ -2087,11 +2111,12 @@ final class Content
         $saved = 0; $locked = 0; $recipe_id = 0;
         try {
             if (!in_array($action, ['get-document', 'get-pattern', 'validate-layout', 'create-document', 'update-document'], true)) { throw new \InvalidArgumentException('Unsupported document action.'); }
-            if ($action === 'validate-layout' && !current_user_can('edit_posts') && !current_user_can('edit_pages')) { throw new \InvalidArgumentException('Content editing permission is required.'); }
+            if ($action === 'validate-layout' && !current_user_can('edit_posts') && !current_user_can('edit_pages')) { throw new EditorRefusal('permission', 'Content editing permission is required.'); }
             if ($action === 'get-document' || $action === 'get-pattern') {
                 $pattern_read = $action === 'get-pattern';
                 $id_key = $pattern_read ? 'pattern_id' : 'post_id';
                 $post = $pattern_read ? self::pattern((int) $input[$id_key]) : self::document((int) $input[$id_key]);
+                if (is_wp_error($post) && $post->get_error_code() === 'gutenberg_failed') { throw new EditorRefusal('different_editor', $post->get_error_message()); }
                 if (is_wp_error($post)) { return Operations::error($post->get_error_code(), $post->get_error_message()); }
                 $version = Operations::version($post);
                 $offset = $input['offset'] ?? 0;
@@ -2128,29 +2153,31 @@ final class Content
             if (($document_copy && $pattern_copy) || ($copy && empty($input['source_version']))
                 || (($copy || $partial) && isset($input['layout_json'])) || (!$copy && !$partial && !$recipe && !isset($input['layout_json']))
                 || ($partial && !$copy && $action !== 'update-document') || ($partial && isset($input['replace_layout']))
-                || (!$copy && isset($input['source_version']))) { throw new \InvalidArgumentException('Choose layout_json, or an existing document with edits_json; do not combine authoring modes.'); }
+                || (!$copy && isset($input['source_version']))) { throw new EditorRefusal('invalid_mode', 'Choose layout_json, or an existing document with edits_json; do not combine authoring modes.'); }
             $target = (int) ($pattern_copy ? $input['source_pattern_id']
                 : ($document_copy ? $input['source_post_id'] : ($action === 'update-document' ? $input['post_id'] : 0)));
             if ($target && !$preview) {
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- Serialize edits/copies against the source post row before checking its version.
-                if ($wpdb->query('START TRANSACTION') === false) { throw new \RuntimeException('The document could not be locked for updating.'); }
+                if ($wpdb->query('START TRANSACTION') === false) { throw new EditorRefusal('document_busy', 'The document could not be locked for updating.'); }
                 $locked = $target;
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Exact prepared post-row lock, never a caller-supplied table.
                 if (!$wpdb->get_row($wpdb->prepare("SELECT ID FROM {$wpdb->posts} WHERE ID = %d FOR UPDATE", $locked))) { throw new \RuntimeException('The document is unavailable.'); }
             }
             $source = $target ? ($pattern_copy ? self::pattern($target) : self::document($target)) : null;
+            if (is_wp_error($source) && $source->get_error_code() === 'gutenberg_failed') { throw new EditorRefusal('different_editor', $source->get_error_message()); }
             if (is_wp_error($source)) { return Operations::error($source->get_error_code(), $source->get_error_message()); }
             $post = $action === 'update-document' ? $source : null;
             if ($source) {
                 if (Operations::version($source) !== ($input[$copy ? 'source_version' : 'version'] ?? null)) { return ['state' => 'conflict', 'actions_used' => 0, 'error' => ['code' => 'content_changed', 'message' => 'Read the current document before editing or copying it.']]; }
-                if ($post && in_array($post->post_status, ['publish', 'private', 'future'], true) && !current_user_can($post->post_type === 'page' ? 'publish_pages' : 'publish_posts')) { throw new \InvalidArgumentException('Publishing permission is required to edit this live document.'); }
+                if ($post && in_array($post->post_status, ['publish', 'private', 'future'], true) && !current_user_can($post->post_type === 'page' ? 'publish_pages' : 'publish_posts')) { throw new EditorRefusal('permission', 'Publishing permission is required to edit this live document.'); }
                 self::unlocked($source->ID);
             }
             $post_type = $input['post_type'] ?? ($pattern_copy ? 'post' : ($document_copy ? $source->post_type : 'page'));
-            if ($action === 'create-document' && (!in_array($post_type, ['post', 'page'], true) || !current_user_can($post_type === 'page' ? 'edit_pages' : 'edit_posts'))) { throw new \InvalidArgumentException('The connected user cannot create this document type.'); }
+            if ($action === 'create-document' && (!in_array($post_type, ['post', 'page'], true) || !current_user_can($post_type === 'page' ? 'edit_pages' : 'edit_posts'))) { throw new EditorRefusal('permission', 'The connected user cannot create this document type.'); }
             $count = 0;
             if ($copy || $partial || $recipe) {
-                if (!$source || !has_blocks($source->post_content) || strlen($source->post_content) > 200000) { throw new \InvalidArgumentException('Use a supported Gutenberg document of at most 200,000 bytes.'); }
+                if (!$source || !has_blocks($source->post_content)) { throw new EditorRefusal('different_editor', 'Use a supported Gutenberg document of at most 200,000 bytes.'); }
+                if (strlen($source->post_content) > 200000) { throw new EditorRefusal('document_size', 'Use a supported Gutenberg document of at most 200,000 bytes.'); }
                 $base = $source->post_content;
                 if ($recipe) {
                     if (!$pattern_copy && $source->post_status !== 'draft') { throw new \InvalidArgumentException('Recipe cards can only be created in drafts.'); }
@@ -2173,7 +2200,7 @@ final class Content
                 if ($pattern_copy) { $content = self::pattern_void_spacing($content); }
             } else {
                 $layout = json_decode($input['layout_json'], true);
-                if (!is_array($layout) || !$layout || array_keys($layout) !== range(0, count($layout) - 1)) { throw new \InvalidArgumentException('layout_json must be a nonempty JSON array.'); }
+                if (!is_array($layout) || !$layout || array_keys($layout) !== range(0, count($layout) - 1)) { throw new EditorRefusal('invalid_json', 'layout_json must be a nonempty JSON array.'); }
                 // JSON escaping must not conceal executable shortcode text or unsafe values.
                 $unsafe = Engines::unsafe_content($layout, 'input', ['layout_json']);
                 if ($unsafe) { return $unsafe; }
@@ -2182,11 +2209,11 @@ final class Content
                         'This operation replaces the entire Gutenberg layout. Use replace_layout:true only for an intentional complete replacement. Use edits_json for partial edits.');
                 }
                 $blocks = [];
-                foreach ($layout as $node) { if (!is_array($node)) { throw new \InvalidArgumentException('Each layout item must be a block node.'); } $blocks[] = self::node($node, 0, $count); }
+                foreach ($layout as $node) { if (!is_array($node)) { throw new EditorRefusal('invalid_json', 'Each layout item must be a block node.'); } $blocks[] = self::node($node, 0, $count); }
                 $content = serialize_blocks($blocks);
             }
-            if (strlen($content) > 200000) { throw new \InvalidArgumentException('The serialized layout is too large.'); }
-            if ($action === 'validate-layout') { return self::ok(['valid' => true, 'block_count' => $count, 'content' => $content, 'validation' => 'Typed supported core/GenerateBlocks blocks and safe formatting; verify editor rendering.']); }
+            if (strlen($content) > 200000) { throw new EditorRefusal('document_size', 'The serialized layout is too large.'); }
+            if ($action === 'validate-layout') { return self::ok(['valid' => true, 'block_count' => $count, 'content' => $content, 'validation' => 'Supported typed blocks and safe formatting. Verify editor rendering.']); }
             if (strpos($content, '<!-- wp:generateblocks/') !== false && class_exists('GenerateBlocks_Save_Gate')
                 && \GenerateBlocks_Save_Gate::get_instance()->save_is_restricted($content, $post ? $post->ID : 0, $post_type)) {
                 return Operations::error('permission_denied', 'GenerateBlocks does not permit this user to save the proposed content. Its native restrictions remain in effect.');
@@ -2201,13 +2228,13 @@ final class Content
                     foreach (['category' => 'post_category', 'post_tag' => 'tags_input'] as $taxonomy => $field) {
                         $terms = wp_get_post_terms($source->ID, $taxonomy, ['fields' => 'ids']);
                         if (is_wp_error($terms)) { throw new \RuntimeException('Source categories/tags are unavailable.'); }
-                        foreach ($terms as $term) { if (!current_user_can('assign_term', $term)) { throw new \InvalidArgumentException('The connected user cannot retain the source categories/tags.'); } }
+                        foreach ($terms as $term) { if (!current_user_can('assign_term', $term)) { throw new EditorRefusal('permission', 'The connected user cannot retain the source categories/tags.'); } }
                         $draft[$field] = $terms;
                     }
                 }
                 $image = (int) get_post_thumbnail_id($source->ID);
                 if ($image) {
-                    if (!current_user_can('read_post', $image)) { throw new \InvalidArgumentException('The source featured image is not accessible.'); }
+                    if (!current_user_can('read_post', $image)) { throw new EditorRefusal('permission', 'The source featured image is not accessible.'); }
                     $draft['meta_input'] = ['_thumbnail_id' => $image];
                 }
             }
@@ -2229,34 +2256,36 @@ final class Content
             }
             $saved = $post ? wp_update_post(wp_slash(['ID' => $post->ID, 'post_content' => $content]), true)
                 : wp_insert_post(wp_slash($draft), true);
-            if (is_wp_error($saved) || !$saved) { throw new \RuntimeException('WordPress could not confirm saving the document.'); }
+            if (is_wp_error($saved) || !$saved) { throw new EditorRefusal('save_unconfirmed', 'WordPress could not confirm saving the document.'); }
             clean_post_cache($saved); $after = get_post($saved);
             $stored_content = $after ? $after->post_content : null;
             if ($recipe && is_string($stored_content)) { $stored_content = \WPRM_Fallback_Recipe::replace_fallback_with_shortcode($stored_content); }
-            if ($stored_content !== $content) { throw new \RuntimeException('The saved layout differs from the requested layout; inspect it before retrying.'); }
-            if ($copy && $after->post_status !== 'draft') { throw new \RuntimeException('WordPress did not confirm draft status; inspect the saved document before retrying.'); }
-            if ($document_copy && ($after->post_excerpt !== $source->post_excerpt || (int) get_post_thumbnail_id($saved) !== $image)) { throw new \RuntimeException('The copied post fields could not be confirmed; inspect before retrying.'); }
+            if ($stored_content !== $content) { throw new EditorRefusal('saved_content_changed', 'The saved layout differs from the requested layout; inspect it before retrying.'); }
+            if ($copy && $after->post_status !== 'draft') { throw new EditorRefusal('copy_mismatch', 'WordPress did not confirm draft status; inspect the saved document before retrying.'); }
+            if ($document_copy && ($after->post_excerpt !== $source->post_excerpt || (int) get_post_thumbnail_id($saved) !== $image)) { throw new EditorRefusal('copy_mismatch', 'The copied post fields could not be confirmed; inspect before retrying.'); }
             if ($document_copy && isset($draft['post_category'])) {
                 foreach (['category' => 'post_category', 'post_tag' => 'tags_input'] as $taxonomy => $field) {
                     $actual = wp_get_post_terms($saved, $taxonomy, ['fields' => 'ids']); $expected = $draft[$field];
-                    if (is_wp_error($actual)) { throw new \RuntimeException('Copied categories/tags could not be confirmed.'); }
+                    if (is_wp_error($actual)) { throw new EditorRefusal('copy_mismatch', 'Copied categories/tags could not be confirmed.'); }
                     sort($actual); sort($expected);
-                    if ($actual !== $expected) { throw new \RuntimeException('Copied categories/tags differ; inspect before retrying.'); }
+                    if ($actual !== $expected) { throw new EditorRefusal('copy_mismatch', 'Copied categories/tags differ; inspect before retrying.'); }
                 }
             }
             if ($recipe) {
                 \WPRM_Recipe_Saver::update_recipes_in_post($saved, [$recipe_id], get_current_user_id());
                 if ($after->post_status !== 'draft' || get_post_status($recipe_id) !== 'draft'
                     || (int) get_post_meta($recipe_id, 'wprm_parent_post_id', true) !== (int) $saved) {
-                    throw new \RuntimeException('WP Recipe Maker could not confirm the draft and its linked recipe.');
+                    throw new EditorRefusal('recipe_unconfirmed', 'WP Recipe Maker could not confirm the draft and its linked recipe.');
                 }
             }
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- Commit only the confirmed document replacement; journal settlement remains separate.
-            if ($locked && $wpdb->query('COMMIT') === false) { throw new \RuntimeException('The document save could not be confirmed.'); }
+            if ($locked && $wpdb->query('COMMIT') === false) { throw new EditorRefusal('save_unconfirmed', 'The document save could not be confirmed.'); }
             $locked = 0;
             return self::ok(['post_id' => (int) $saved, 'status' => $after->post_status, 'title' => $after->post_title, 'version' => Operations::version($after), 'block_count' => $count, 'edit_url' => get_edit_post_link($saved, 'raw'), 'preview_url' => get_preview_post_link($saved)] + ($recipe ? ['recipe_id' => $recipe_id] : []));
         } catch (\Throwable $error) {
-            return ['state' => Operations::$mutation_started ? 'unknown' : 'failed', 'actions_used' => 0, 'error' => ['code' => 'gutenberg_failed', 'message' => $error->getMessage(), 'post_id' => is_int($saved) ? $saved : 0]];
+            return ['state' => Operations::$mutation_started ? 'unknown' : 'failed', 'actions_used' => 0,
+                'operation_diagnostics' => EditorRefusal::diagnostics(self::PREFIX . $action, $preview, $error),
+                'error' => ['code' => 'gutenberg_failed', 'message' => $error->getMessage(), 'post_id' => is_int($saved) ? $saved : 0]];
         } finally {
             if ($locked) {
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- Release failed transactions and discard any document cached before rollback.

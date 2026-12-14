@@ -181,7 +181,7 @@ final class Cli
         'sidebar list' => [true, 'edit_theme_options', 0, 0, []],
         'widget list' => [true, 'edit_theme_options', 1, 1, []],
     ];
-    private const HELP = 'WP-CLI-compatible commands run through WordPress APIs, without shell access or a WP-CLI binary. Use wp help: additional_commands lists exact native command names, permissions, positional argument counts and flags; flags lists content/media/term adapters. One command per child operation. Use start_fleet_job for ordered background commands across explicit connected sites, get_fleet_job for progress, and cancel_fleet_job to stop commands not yet started. JSON is default; ids/count apply to returned list pages. Post creates are drafts. Ordinary post commands support posts/pages only; for custom types use the actual rest_route from wp post-type list, or inspect the plugin REST namespace index. Read a post/media version before editing and pass --expected-version. Publication is separate from content edits. Settings values are literal strings by default. On option add/update/patch and theme mod set, --format=json decodes the input value; use --format=plaintext for literal text. Example: wp option patch update my_option layout color green --format=plaintext. db query SELECT/COUNT uses the read ability; INSERT/UPDATE/DELETE uses the write ability. Database reads support single tables or up to four INNER/LEFT joined tables, COUNT/SUM/AVG/MIN/MAX, selected pure functions, OR/IN/BETWEEN and expressions. Use wp db columns TABLE to discover custom-plugin columns. Joins use authorized/redacted snapshots capped at1000 rows/table and4MiB; narrow single-table reads for larger data. Core changes use typed WordPress APIs. Custom-table INSERT/UPDATE/DELETE uses atomic InnoDB batches of at most100 matching rows; WHERE is required, and optional --expected-count binds the match count. No DDL, credentials, connection-control tables, filesystem SQL or executable functions. Search-replace --dry-run uses the read ability; live changes use the write ability. Configuration inspection returns non-secret flags only. Unlisted commands are not implemented.';
+    private const HELP = 'WP-CLI-compatible commands run through WordPress APIs, without shell access or a WP-CLI binary. Use wp help: additional_commands lists exact native command names, permissions, positional argument counts and flags; flags lists content/media/term adapters. One command per child operation. Use start_fleet_job for ordered background commands across explicit connected sites, get_fleet_job for progress, and cancel_fleet_job to stop commands not yet started. JSON is default; ids/count apply to returned list pages. Post creates are drafts. Ordinary post commands support posts/pages only; for custom types use the actual rest_route from wp post-type list, or inspect the plugin REST namespace index. Read a post/media version before editing and pass --expected-version. Publication is separate from content edits. Settings values are literal strings by default. On option add/update/patch and theme mod set, --format=json decodes the input value; use --format=plaintext for literal text. Example: wp option patch update my_option layout color green --format=plaintext. db query SELECT/COUNT uses the read ability; INSERT/UPDATE/DELETE uses the write ability. Database reads support single tables or up to four INNER/LEFT joined tables, COUNT/SUM/AVG/MIN/MAX, selected pure functions, OR/IN/BETWEEN and expressions. Use wp db columns TABLE to discover custom-plugin columns. Joins use authorized/redacted snapshots capped at 1000 rows/table and 4 MiB; narrow single-table reads for larger data. Core changes use typed WordPress APIs. Custom-table INSERT/UPDATE/DELETE uses atomic InnoDB batches of at most 100 matching rows; WHERE is required, and optional --expected-count binds the match count. No DDL, credentials, connection-control tables, filesystem SQL or executable functions. Search-replace --dry-run uses the read ability; live changes use the write ability. Configuration inspection returns non-secret flags only. Unlisted commands are not implemented.';
 
     public static function register_abilities(): void
     {
@@ -196,7 +196,7 @@ final class Cli
                 'category' => Abilities::CATEGORY,
                 'input_schema' => ['type' => 'object', 'properties' => ['command' => [
                     'type' => 'string', 'minLength' => 1, 'maxLength' => 12000,
-                    'description' => 'One complete command starting with wp. Use only commands and flags listed by wp help; call wp help without arguments. Normal WP-CLI flags are not automatically supported. Ordinary post commands support posts/pages only; discover custom-type REST routes with wp post-type list. Omit --fields; JSON is the default output. ' . ($read ? 'Read-only commands only. Examples: wp plugin list; wp plugin search rank-math; wp help.' : 'Website changes only. Example: wp plugin install seo-by-rank-math --activate. Read help with ai-puffer/wp-cli-read.'),
+                    'description' => 'One complete command starting with wp. First call wp help without arguments via ai-puffer/wp-cli-read. Match the exact subcommand, positional count and allowed flags. For large reads, filter by ID ranges and select only needed columns. A small LIMIT alone may still scan too many source rows. Normal WP-CLI flags are not automatically supported. Ordinary post commands support posts/pages only; discover custom-type REST routes with wp post-type list. Omit --fields; JSON is the default output. ' . ($read ? 'Read-only commands only. Examples: wp plugin list; wp plugin search rank-math; wp help.' : 'Website changes only. Example: wp plugin install seo-by-rank-math --activate. Read help with ai-puffer/wp-cli-read.'),
                     'examples' => $read ? ['wp plugin list', 'wp plugin search rank-math', 'wp help'] : ['wp plugin install seo-by-rank-math --activate'],
                 ]], 'required' => ['command'], 'additionalProperties' => false],
                 'meta' => ['public' => true, 'annotations' => ['readonly' => $read, 'destructive' => !$read]],
@@ -940,7 +940,7 @@ final class Cli
         $size_sql = 'SELECT SUM(row_bytes) FROM (SELECT ' . implode('+', $size_fields) . ' AS row_bytes FROM `' . $schema['table'] . '`' . $where_sql . ' LIMIT 101) AS selected_sizes';
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Bounded aggregate over inspected identifiers, external WHERE literals prepared; prevents loading oversized records.
         $bytes = $plan['type'] === 'INSERT' ? 0 : $wpdb->get_var($params ? $wpdb->prepare($size_sql, $params) : $size_sql);
-        if ($wpdb->last_error || (int) $bytes > 4194304) { return Operations::error('write_snapshot_too_large', 'Narrow the matching records: an atomic custom-data snapshot is limited to4MiB.'); }
+        if ($wpdb->last_error || (int) $bytes > 4194304) { return Operations::error('write_snapshot_too_large', 'Narrow the matching records: an atomic custom-data snapshot is limited to 4 MiB.'); }
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Identifiers are schema-inspected; all external literals prepared above. Preflight does not write.
         $rows = $plan['type'] === 'INSERT' ? [] : $wpdb->get_results($query, ARRAY_A);
         if ($wpdb->last_error || !is_array($rows)) { return self::database_failure('write_lookup'); }
@@ -1131,7 +1131,7 @@ final class Cli
             $rows = $wpdb->get_results($query, ARRAY_A);
             if ($wpdb->last_error || !is_array($rows)) { return self::database_failure('joined_snapshot'); }
             if (count($rows) > $source_limit) {
-                if (!$paged || $alias !== $base) { return Operations::error('source_too_large', 'Narrow the read using IDs or numeric ranges: at most1000 selected source rows per table.'); }
+                if (!$paged || $alias !== $base) { return Operations::error('source_too_large', 'Narrow the read using IDs or numeric ranges: at most 1000 selected source rows per table.'); }
                 $truncated = true; $rows = array_slice($rows, 0, $source_limit);
             }
             $selects = []; $snapshots[$alias] = [];
@@ -1148,7 +1148,7 @@ final class Cli
                     $values[] = $literal . ' AS `' . $column . '`';
                 }
                 $snapshots[$alias][] = $row;
-                $part = 'SELECT ' . implode(',', $values); $budget += strlen($part); if ($budget > 4194304) { return Operations::error('source_too_large', 'Narrow this read: authorized source snapshots are limited to4MiB.'); } $selects[] = $part;
+                $part = 'SELECT ' . implode(',', $values); $budget += strlen($part); if ($budget > 4194304) { return Operations::error('source_too_large', 'Narrow this read: authorized source snapshots are limited to 4 MiB.'); } $selects[] = $part;
             }
             $source_counts[$alias] = count($selects); $candidates = 1; foreach ($source_counts as $source_count) { $candidates *= max(1, $source_count); } if ($candidates > 1000000) { return Operations::error('join_too_broad', 'Narrow the joined data: at most one million source-row combinations per read.'); }
             if (!$selects) { $selects[] = 'SELECT ' . implode(',', array_map(static function ($column) { return 'NULL AS `' . $column . '`'; }, $schema['columns'])) . ' WHERE 1=0'; }
@@ -1172,7 +1172,7 @@ final class Cli
         if ($wpdb->last_error || !is_array($items)) { return self::database_failure('joined_select'); }
         if ($truncated && count($items) <= $limit) {
             // Do not turn an incomplete scan into an empty page, a partial count, or false has_more.
-            if ($window >= 1000) { return Operations::error('source_too_large', 'Narrow the read: its result could not be established within1000 source rows.'); }
+            if ($window >= 1000) { return Operations::error('source_too_large', 'Narrow the read: its result could not be established within 1000 source rows.'); }
             return self::relational_select($input, min(1000, $window * 2));
         }
         return ['state' => 'succeeded', 'actions_used' => 1, 'result' => ['items' => array_slice($items, 0, $limit), 'limit' => $limit, 'offset' => $offset, 'has_more' => count($items) > $limit, 'sources' => $source_counts, 'scope' => 'Authorized source snapshots, maximum1000 rows/table and4MiB. Protected fields/rows are excluded before joins, predicates and aggregates.']];

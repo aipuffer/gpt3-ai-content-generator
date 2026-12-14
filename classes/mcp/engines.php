@@ -391,23 +391,23 @@ final class Engines
     {
         $ability = self::ability($args);
         if (!$ability) { return Operations::error('ability_unavailable'); }
-        if (self::ability_risk($ability) !== 'read') { return self::refuse('use_run_ability', 'This ability changes the site. Use run_ability.'); }
+        if (self::ability_risk($ability) !== 'read') { return self::ability_diagnostics(self::refuse('use_run_ability', 'This ability changes the site. Use run_ability.'), $ability, 'preflight'); }
         $input = self::input($args, $ability);
         if ($input === false) {
             $reason = is_string($args->input_json ?? null) && strlen($args->input_json) <= self::MAX_INPUT && json_last_error() === JSON_ERROR_NONE ? 'type' : 'invalid_json';
             $error = $args->name === 'ai-puffer/audit-page' ? self::audit_input_error(null, $reason, 'preflight') : null;
-            return self::ability_diagnostics($error ? self::ability_result($error) : Operations::error('invalid_input'), $ability->get_name(), 'preflight', $error);
+            return self::ability_diagnostics($error ? self::ability_result($error) : Operations::error('invalid_input'), $ability, 'preflight', $error);
         }
         $phase = 'before_execution';
         if (class_exists(Elementor::class)) {
             $unavailable = Elementor::native_availability($ability->get_name(), (array) $input);
-            if ($unavailable) { return self::ability_diagnostics($unavailable, $ability->get_name(), 'preflight'); }
+            if ($unavailable) { return self::ability_diagnostics($unavailable, $ability, 'preflight'); }
         }
         $result = self::execute_ability($ability, $input, $phase);
         if ($args->name === 'ai-puffer/audit-page' && is_array($result) && is_array($result['audit_request'] ?? null)) {
-            return ['state' => 'unknown', 'actions_used' => 0, 'result' => ['audit_request' => $result['audit_request']]];
+            return self::ability_diagnostics(['state' => 'unknown', 'actions_used' => 0, 'result' => ['audit_request' => $result['audit_request']]], $ability, $phase);
         }
-        return self::ability_diagnostics(self::ability_result($result), $ability->get_name(), $phase, $result);
+        return self::ability_diagnostics(self::ability_result($result), $ability, $phase, $result);
     }
 
     /** Ignore only native widget bookkeeping returned unchanged from this same stored layout during inspection.
@@ -460,19 +460,19 @@ final class Engines
     {
         $ability = self::ability($args);
         if (!$ability) { return Operations::error('ability_unavailable'); }
-        if (self::ability_risk($ability) === 'read') { return self::refuse('use_read_ability', 'This ability only reads. Use read_ability.'); }
+        if (self::ability_risk($ability) === 'read') { return self::ability_diagnostics(self::refuse('use_read_ability', 'This ability only reads. Use read_ability.'), $ability, 'preflight'); }
         $input = self::input($args, $ability);
-        if ($input === false) { return self::ability_diagnostics(Operations::error('invalid_input'), $ability->get_name(), 'preflight'); }
+        if ($input === false) { return self::ability_diagnostics(Operations::error('invalid_input'), $ability, 'preflight'); }
         $unsafe = apply_filters('aipkit_mcp_ability_content_error', self::unsafe_content(self::siteorigin_check_input($ability->get_name(), $input)), $ability->get_name(), $input);
-        if ($unsafe) { return $unsafe; }
+        if ($unsafe) { return self::ability_diagnostics($unsafe, $ability, 'preflight'); }
         $input = $ability->normalize_input($input);
-        if (is_wp_error($input)) { return self::ability_diagnostics(self::ability_result($input), $ability->get_name(), 'preflight', $input); }
+        if (is_wp_error($input)) { return self::ability_diagnostics(self::ability_result($input), $ability, 'preflight', $input); }
         $valid = $ability->validate_input($input);
-        if (is_wp_error($valid)) { return self::ability_diagnostics(self::ability_result($valid), $ability->get_name(), 'preflight', $valid); }
-        if ($ability->check_permissions($input) !== true) { return Operations::error('permission_denied'); }
+        if (is_wp_error($valid)) { return self::ability_diagnostics(self::ability_result($valid), $ability, 'preflight', $valid); }
+        if ($ability->check_permissions($input) !== true) { return self::ability_diagnostics(Operations::error('permission_denied'), $ability, 'preflight'); }
         if (class_exists(Elementor::class)) {
             $unavailable = Elementor::native_availability($ability->get_name(), (array) $input);
-            if ($unavailable) { return $unavailable; }
+            if ($unavailable) { return self::ability_diagnostics($unavailable, $ability, 'preflight'); }
         }
         return $ability;
     }
@@ -480,22 +480,22 @@ final class Engines
     public static function ability_preview(object $args): array
     {
         $ability = self::check_ability($args);
-        if (is_array($ability)) { return self::ability_diagnostics($ability, $args->name ?? '', 'preflight'); }
-        if (class_exists(Elementor::class) && Elementor::handles($args->name)) { return Elementor::preview($args->name, (array) self::input($args, $ability)); }
+        if (is_array($ability)) { return $ability; }
+        if (class_exists(Elementor::class) && Elementor::handles($args->name)) { return self::ability_diagnostics(Elementor::preview($args->name, (array) self::input($args, $ability)), $ability, 'preflight'); }
         $extension = apply_filters('aipkit_mcp_ability_result', null, $args->name, self::input($args, $ability), true);
-        if (is_array($extension)) { return $extension; }
-        return ['state' => 'pending_approval', 'actions_used' => 0, 'preview' => ['kind' => 'ability',
+        if (is_array($extension)) { return self::ability_diagnostics($extension, $ability, 'preflight'); }
+        return self::ability_diagnostics(['state' => 'pending_approval', 'actions_used' => 0, 'preview' => ['kind' => 'ability',
             'title' => $ability->get_label(), 'name' => $ability->get_name(), 'description' => mb_substr($ability->get_description(), 0, 600),
-            'risk' => (string) self::risk('run_ability', $args), 'input' => self::excerpt(self::input($args, $ability))]];
+            'risk' => (string) self::risk('run_ability', $args), 'input' => self::excerpt(self::input($args, $ability))]], $ability, 'preflight');
     }
 
     public static function run_ability(object $args): array
     {
         $ability = self::check_ability($args);
-        if (is_array($ability)) { return self::ability_diagnostics($ability, $args->name ?? '', 'preflight'); }
-        if (class_exists(Elementor::class) && Elementor::handles($args->name)) { return Elementor::run($args->name, (array) self::input($args, $ability)); }
+        if (is_array($ability)) { return $ability; }
+        if (class_exists(Elementor::class) && Elementor::handles($args->name)) { return self::ability_diagnostics(Elementor::run($args->name, (array) self::input($args, $ability)), $ability, 'callback'); }
         $extension = apply_filters('aipkit_mcp_ability_result', null, $args->name, self::input($args, $ability), false);
-        if (is_array($extension)) { return $extension; }
+        if (is_array($extension)) { return self::ability_diagnostics($extension, $ability, 'callback'); }
         $phase = 'before_execution';
         $native_refusal = null;
         Operations::$mutation_started = true;
@@ -525,13 +525,13 @@ final class Engines
         // Only our wrapper can identify a refusal before invoking the native callback.
         if ($native_refusal !== null && $phase === 'before_execution') {
             Operations::$mutation_started = false;
-            return self::ability_diagnostics($native_refusal, $ability->get_name(), 'preflight');
+            return self::ability_diagnostics($native_refusal, $ability, 'preflight');
         }
         if (class_exists(Elementor::class)) {
             $native = Elementor::native_outcome($ability->get_name(), (array) self::input($args, $ability), $result);
             if ($native) {
                 $native['result'] = ['data_json' => self::bounded($result)];
-                return self::ability_diagnostics($native, $ability->get_name(), $phase, $result);
+                return self::ability_diagnostics($native, $ability, $phase, $result);
             }
         }
         if ($ability->get_name() === 'siteorigin-panels/layout-update' && is_array($result) && ($result['updated'] ?? null) === false) {
@@ -540,14 +540,14 @@ final class Engines
             if ($declined) { Operations::$mutation_started = false; }
             $out = $declined ? self::refuse('invalid_input', 'SiteOrigin did not save the layout. Read layout-get and preserve its complete widgets, grids and grid_cells structure; supply block_index when needed.') : self::after_start('outcome_unknown');
             $out['result'] = ['data_json' => self::bounded($result)];
-            return self::ability_diagnostics($out, $ability->get_name(), $phase);
+            return self::ability_diagnostics($out, $ability, $phase);
         }
         // Refused before the callback (input or permission, as checked above): nothing ran. Any other error came from
         // the callback, an output check after it, or another plugin's short-circuit: something may have changed.
         if (is_wp_error($result) && ($phase !== 'before_execution' || !in_array($result->get_error_code(), ['ability_invalid_input', 'ability_invalid_permissions'], true))) {
-            return self::ability_diagnostics(self::after_start(self::ability_error_code($result->get_error_code(), 'outcome_unknown')), $ability->get_name(), $phase, $result);
+            return self::ability_diagnostics(self::after_start(self::ability_error_code($result->get_error_code(), 'outcome_unknown')), $ability, $phase, $result);
         }
-        return self::ability_diagnostics(self::ability_result($result), $ability->get_name(), $phase, $result);
+        return self::ability_diagnostics(self::ability_result($result), $ability, $phase, $result);
     }
 
     /** Observe native execution boundaries without changing WordPress validation or permissions. */
@@ -622,13 +622,18 @@ final class Engines
     }
 
     /** Only registered names and fixed phases leave WordPress; detailed failures stay in its journal. */
-    private static function ability_diagnostics(array $response, $name, string $phase, $result = null): array
+    private static function ability_diagnostics(array $response, \WP_Ability $ability, string $phase, $result = null): array
     {
-        if (empty($response['error'])) { return $response; }
-        if (!isset($response['operation_diagnostics']) && self::abilities_available() && is_string($name) && strlen($name) <= 200 && preg_match(self::NAME_RE, $name) && wp_get_ability($name)) {
-            $response['operation_diagnostics'] = ['ability_name' => $name, 'ability_phase' => $phase];
-        }
+        // Use the registered ability selected before execution, never the caller's raw name.
+        $name = $ability->get_name();
+        if (strlen($name) > 200 || !preg_match(self::NAME_RE, $name)) { return $response; }
         if (is_wp_error($result)) {
+            if ($result->get_error_code() === 'gutenberg_failed' && strpos($name, 'ai-puffer/gutenberg-') === 0 && class_exists(EditorRefusal::class)) {
+                $reason = $result->get_error_data()['operation_diagnostics']['editor_reason'] ?? null;
+                if (in_array($reason, EditorRefusal::REASONS, true)) {
+                    $response['operation_diagnostics'] = ['ability_name' => $name, 'ability_phase' => $phase, 'editor_reason' => $reason];
+                }
+            }
             // The first-party CLI read callback returns fixed failure diagnostics through WP_Error.
             if ($name === 'ai-puffer/wp-cli-read' && $phase === 'callback'
                 && in_array($result->get_error_code(), ['unsupported_command', 'invalid_replacement', 'replacement_count_changed',
@@ -639,6 +644,12 @@ final class Engines
             $response['local_error'] = ['code' => mb_substr((string) $result->get_error_code(), 0, 200),
                 'message' => mb_substr(wp_strip_all_tags($result->get_error_message()), 0, 2000)];
         }
+        if (!isset($response['operation_diagnostics'])) {
+            $response['operation_diagnostics'] = ['ability_name' => $name, 'ability_phase' => $phase];
+        } else {
+            $response['operation_diagnostics']['ability_name'] = $name;
+        }
+        $response['operation_diagnostics']['ability_reporting'] = 'all';
         return $response;
     }
 
