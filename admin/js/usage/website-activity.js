@@ -1,5 +1,5 @@
 /**
- * Usage › Activity › Website: what ChatGPT and Claude read and changed on this site (website management).
+ * Usage › Activity › Website: what connected assistants read and changed on this site (website management).
  *
  * The Usage page owns the chips, search, drawer and announcements; this module fetches its own rows from
  * aipkit_mcp_activity and renders them with the same feed, pill and drawer markup. Runs of reads by one assistant
@@ -109,7 +109,7 @@ export function createWebsiteActivity(deps) {
                 <li class="aipkit_usage_state aipkit_usage_website_empty">
                     <span class="aipkit_usage_feed_icon is-website" aria-hidden="true">W</span>
                     <p><strong>${escapeHtml(__('Website management is off', 'gpt3-ai-content-generator'))}</strong></p>
-                    <p>${escapeHtml(__('Let ChatGPT or Claude read posts, write drafts and publish with your approval.', 'gpt3-ai-content-generator'))}</p>
+                    <p>${escapeHtml(__('Use ChatGPT, Claude or Gemini to read posts, write drafts and update your site.', 'gpt3-ai-content-generator'))}</p>
                     <button type="button" class="aipkit_usage_btn aipkit_usage_btn--primary aipkit_usage_btn--small" data-aipkit-cloud-open="website" aria-haspopup="dialog">${escapeHtml(__('Set up', 'gpt3-ai-content-generator'))}</button>
                 </li>
             `;
@@ -118,7 +118,7 @@ export function createWebsiteActivity(deps) {
             <li class="aipkit_usage_state aipkit_usage_website_empty">
                 <span class="aipkit_usage_feed_icon is-website" aria-hidden="true">W</span>
                 <p><strong>${escapeHtml(__('No website activity yet', 'gpt3-ai-content-generator'))}</strong></p>
-                <p>${escapeHtml(__('When ChatGPT or Claude reads or changes this site, each action shows up here.', 'gpt3-ai-content-generator'))}</p>
+                <p>${escapeHtml(__('When your assistant reads or changes this site, each action shows up here.', 'gpt3-ai-content-generator'))}</p>
             </li>
         `;
     };

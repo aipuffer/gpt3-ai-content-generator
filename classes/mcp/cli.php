@@ -1470,6 +1470,26 @@ final class Cli
         return ['state' => 'succeeded', 'actions_used' => 1, 'result' => $result + ['rows_changed' => count($changes)]];
     }
 
+    public const ACTIVATION_CHANGED = 'The software or its version changed since this request was prepared. Nothing was activated. Ask for a new preview before approving.';
+
+    /** The preview shown in chat and WordPress must describe the same target that will run. */
+    private static function activation(array $pending, bool $preview, array $target): ?array
+    {
+        $target['name'] = sanitize_text_field($target['name']);
+        $input = wp_json_encode($target);
+        if (!is_string($input) || !Registry::matches_approval_input($input)) {
+            return ['state' => 'conflict', 'actions_used' => 0, 'error' => ['code' => 'content_changed', 'message' => self::ACTIVATION_CHANGED]];
+        }
+        if (!$preview) { return null; }
+        $verb = $target['install'] ? 'Install and activate' : 'Activate';
+        $pending['preview']['title'] = trim($verb . ' ' . ($target['name'] ?: $target['slug']) . ' ' . $target['version']);
+        $pending['preview']['description'] = $target['type'] === 'theme'
+            ? 'Switch the live website to this theme. Its code will run on the site.'
+            : 'Turn on this plugin. Its code will run on the live website.';
+        $pending['preview']['input'] = $input;
+        return $pending;
+    }
+
     /** Official repository administration uses WordPress upgraders and honors host filesystem/capability policy. */
     private static function administration(array $args, bool $preview): array
     {
@@ -1522,6 +1542,11 @@ final class Cli
         $theme = strpos($key, 'theme ') === 0; $install = substr($key, -8) === ' install';
         $slug = $p[0];
         if (!preg_match('/^[a-zA-Z0-9_.\/-]{1,191}$/D', $slug) || strpos($slug, '..') !== false || $slug[0] === '/') { return Operations::error('invalid_software_name'); }
+        $activating = $key === 'plugin activate' || $key === 'theme activate' || ($install && !empty($f['activate']));
+        if ($activating) {
+            // An administrator or auto-update may have replaced the files since the owner opened the preview.
+            if ($theme) { wp_clean_themes_cache(false); } else { wp_clean_plugins_cache(false); }
+        }
         $file = null; $object = null;
         if ($theme) { $object = wp_get_theme($slug); if (!$install && !$object->exists()) { return Operations::error('theme_not_found'); } }
         else {
@@ -1549,7 +1574,12 @@ final class Cli
         }
         if ($key === 'plugin activate' || $key === 'plugin deactivate') {
             if (is_plugin_active_for_network($file)) { return Operations::error('network_managed_plugin'); }
-            if ($preview) { return $pending; } Operations::$mutation_started = true;
+            if ($activating) {
+                $review = self::activation($pending, $preview, ['type' => 'plugin', 'install' => false, 'slug' => $slug,
+                    'file' => $file, 'name' => $object['Name'], 'version' => $object['Version']]);
+                if ($review) { return $review; }
+            } elseif ($preview) { return $pending; }
+            Operations::$mutation_started = true;
             $result = $key === 'plugin activate' ? activate_plugin($file) : deactivate_plugins($file, false, false);
             return !is_wp_error($result) && is_plugin_active($file) === ($key === 'plugin activate') ? $ok(['file' => $file, 'active' => is_plugin_active($file)]) : self::native_unknown();
         }
@@ -1566,7 +1596,12 @@ final class Cli
         }
         if ($key === 'theme activate') {
             if ($object->errors() || !$object->is_allowed()) { return Operations::error('theme_unavailable'); }
-            if ($preview) { return $pending; } Operations::$mutation_started = true; switch_theme($slug);
+            $parent = $object->parent();
+            $review = self::activation($pending, $preview, ['type' => 'theme', 'install' => false, 'slug' => $slug,
+                'name' => $object->get('Name'), 'version' => $object->get('Version'),
+                'parent' => $parent ? $parent->get_stylesheet() : '', 'parent_version' => $parent ? $parent->get('Version') : '']);
+            if ($review) { return $review; }
+            Operations::$mutation_started = true; switch_theme($slug);
             return get_stylesheet() === $slug ? $ok(['name' => $slug, 'active' => true]) : self::native_unknown();
         }
         if ($key === 'theme delete') {
@@ -1583,13 +1618,25 @@ final class Cli
             if (is_wp_error($info)) { return Operations::error('repository_unavailable'); }
             $package = isset($f['version']) ? ($info->versions[$f['version']] ?? '') : ($info->download_link ?? '');
             if (!$package || !self::official_package($package)) { return Operations::error('unsupported_release_or_source'); }
-            if ($preview) { return $pending; }
+            if ($activating) {
+                $version = (string) ($f['version'] ?? $info->version ?? '');
+                if ($version === '') { return Operations::error('repository_unavailable'); }
+                $review = self::activation($pending, $preview, ['type' => $theme ? 'theme' : 'plugin', 'install' => true,
+                    'slug' => $slug, 'name' => (string) ($info->name ?? $slug), 'version' => $version]);
+                if ($review) { return $review; }
+            } elseif ($preview) { return $pending; }
             require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php'; if (!WP_Filesystem()) { return Operations::error('filesystem_access_required'); }
             Operations::$mutation_started = true; $upgrader = $theme ? new \Theme_Upgrader(new \Automatic_Upgrader_Skin()) : new \Plugin_Upgrader(new \Automatic_Upgrader_Skin());
             $installed = $upgrader->install($package); if (is_wp_error($installed) || !$installed) { return self::native_unknown(); }
             $installed_name = $theme ? $slug : $upgrader->plugin_info(); wp_clean_plugins_cache(); wp_clean_themes_cache();
             if ($theme ? !wp_get_theme($slug)->exists() : (!is_string($installed_name) || !isset(get_plugins()[$installed_name]))) { return self::native_unknown(); }
-            if (!empty($f['activate'])) { if ($theme) { switch_theme($slug); if (get_stylesheet() !== $slug) { return self::native_unknown(); } } else { $activated = activate_plugin($installed_name); if (is_wp_error($activated) || !is_plugin_active($installed_name)) { return self::native_unknown(); } } }
+            if ($activating) {
+                // Installation already changed the site. Never claim an untouched site or run a different build.
+                $actual = $theme ? wp_get_theme($slug)->get('Version') : get_plugins()[$installed_name]['Version'];
+                if ($actual !== $version || (!$theme && dirname($installed_name) !== $slug && $installed_name !== $slug . '.php')) { return self::native_unknown(); }
+                if ($theme) { switch_theme($slug); if (get_stylesheet() !== $slug) { return self::native_unknown(); } }
+                else { $activated = activate_plugin($installed_name); if (is_wp_error($activated) || !is_plugin_active($installed_name)) { return self::native_unknown(); } }
+            }
             return $ok(['name' => $installed_name, 'installed' => true, 'active' => $theme ? get_stylesheet() === $slug : is_plugin_active($installed_name)]);
         }
         // Update only the selected installed item. Package hosts are checked before entering WordPress's upgrader.
@@ -1857,6 +1904,15 @@ final class Cli
         return $ok(['id' => $user->ID, 'updated' => true]);
     }
 
+    /** A masked read is never a replacement value. Check the selected subtree, so that a
+     * patch of a visible sibling can still preserve the untouched credential in WordPress. */
+    private static function hidden_setting($value): bool
+    {
+        $hidden = false;
+        $public = Guard::public_data($value, 0, false, $hidden);
+        return $hidden || $public !== $value;
+    }
+
     /** Typed settings operations. No caller-supplied serialization or executable PHP. */
     private static function settings(array $args, bool $preview): array
     {
@@ -1922,7 +1978,7 @@ final class Cli
         if ($patch) {
             if ($verb !== 'delete' && count($p) < 2) { return Operations::error('invalid_patch_path'); }
             $value = $verb === 'delete' ? null : $decode(array_pop($p));
-            if (!is_array($current) || !$p || Guard::public_data($value) !== $value) { return Operations::error('invalid_patch_value'); }
+            if (!is_array($current) || !$p || self::hidden_setting($value)) { return Operations::error('invalid_patch_value'); }
             $next = $current; $node =& $next; $last = array_pop($p);
             foreach ($p as $segment) {
                 if (Guard::private_key($segment)) { return self::refusal('setting_path_not_found', 'protected_setting_path'); }
@@ -1931,11 +1987,14 @@ final class Cli
                 $node =& $node[$segment];
             }
             if (Guard::private_key($last) || ($verb === 'insert' ? array_key_exists($last, $node) : !array_key_exists($last, $node))) { return Operations::error('invalid_patch_path'); }
+            if ($verb !== 'insert' && self::hidden_setting($node[$last])) {
+                return Operations::error('protected_setting_fields', 'Choose a visible field inside this setting to preserve its hidden values.');
+            }
             if ($verb === 'delete') { unset($node[$last]); } else { $node[$last] = $value; }
             unset($node);
         } elseif ($verb !== 'delete') {
             $next = $decode($p[0]);
-            if (Guard::public_data($next) !== $next || ($exists && Guard::public_data($current) !== $current)) { return Operations::error('protected_setting_fields', 'Use a non-secret option patch path to preserve credential fields.'); }
+            if (self::hidden_setting($next) || ($exists && self::hidden_setting($current))) { return Operations::error('protected_setting_fields', 'Use a non-secret option patch path to preserve credential fields.'); }
         }
         if ($preview) { return ['state' => 'pending_approval', 'actions_used' => 0, 'preview' => ['kind' => 'ability', 'title' => 'WP-CLI: ' . $key,
             'name' => self::WRITE, 'description' => 'Change the selected WordPress setting.', 'risk' => 'publish', 'input' => wp_json_encode($preview_input)]]; }

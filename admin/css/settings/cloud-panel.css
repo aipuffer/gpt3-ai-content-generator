@@ -261,12 +261,14 @@ details.description .aipkit_privacy_list li { margin: 2px 0; }
 #aipkit_settings_container .aipkit_cloud_website .aipkit_mcp_row[data-state="pending"] .aipkit_mcp_row_text > span, #aipkit_settings_container .aipkit_cloud_website .aipkit_mcp_row[data-state="revoked"] .aipkit_mcp_row_text > span { color: #8a5300; }
 #aipkit_settings_container .aipkit_cloud_website .aipkit_mcp_tile { flex: 0 0 32px; width: 32px; height: 32px; border-radius: 9px; background: #eef1fb url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%233f5fe8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0zM12 16v5'/%3E%3C/svg%3E") center / 17px no-repeat; }
 #aipkit_settings_container .aipkit_cloud_website .aipkit_mcp_tile--chatgpt { background: #10a37f url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z'/%3E%3C/svg%3E") center / 17px no-repeat; }
+#aipkit_settings_container .aipkit_cloud_website .aipkit_mcp_tile--gemini { background: white url("../../images/providers/google.svg") center / 80% no-repeat; }
+#aipkit_settings_container .aipkit_cloud_website .aipkit_mcp_tile--antigravity { background: white url("../../images/providers/antigravity.svg") center / 80% no-repeat; }
 #aipkit_settings_container .aipkit_cloud_website .aipkit_mcp_tile--claude { background: #d97757 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z'/%3E%3C/svg%3E") center / 17px no-repeat; }
 #aipkit_settings_container .aipkit_cloud_website .aipkit_mcp_row_actions { display: flex; flex: 0 0 auto; align-items: center; gap: 6px; }
 #aipkit_settings_container .aipkit_cloud_website .aipkit_mcp_row .aipkit_mcp_level_select { width: auto; min-width: 104px; height: 30px; min-height: 30px; padding: 0 28px 0 11px; border: 1px solid #dce3ec; border-radius: 8px; background-color: #ffffff; color: #172033; font-size: 12.5px; font-weight: 600; line-height: 28px; box-shadow: none; }
 #aipkit_settings_container .aipkit_cloud_website .aipkit_mcp_row .aipkit_mcp_level_select:is(:hover, :focus) { border-color: #c4cfdd; }
-#aipkit_settings_container .aipkit_cloud_website .aipkit_mcp_quiet { margin: 0; padding: 0; border: 0; background: none; box-shadow: none; color: #3f5fe8; font: inherit; font-size: 12.5px; font-weight: 600; text-decoration: none; cursor: pointer; }
-#aipkit_settings_container .aipkit_cloud_website .aipkit_mcp_quiet:is(:hover, :focus-visible) { text-decoration: underline; outline: none; }
+#aipkit_settings_container .aipkit_cloud_website .aipkit_mcp_quiet { align-self: flex-start; min-height: 32px; margin: 0; padding: 0 4px; border: 0; background: none; box-shadow: none; color: #3f5fe8; font: inherit; font-size: 12.5px; font-weight: 600; text-decoration: none; cursor: pointer; }
+#aipkit_settings_container .aipkit_cloud_website .aipkit_mcp_quiet:is(:hover, :focus-visible) { text-decoration: underline; text-underline-offset: 3px; }
 #aipkit_settings_container .aipkit_cloud_website .aipkit_mcp_quiet:disabled { cursor: default; opacity: 0.6; }
 /* Disconnect beside Pause: the status card's quiet, destructive action. It asks first. */
 #aipkit_settings_container .aipkit_cloud_website .aipkit_btn.aipkit_mcp_btn_danger { color: #b42318; }
@@ -346,18 +348,7 @@ details.description .aipkit_privacy_list li { margin: 2px 0; }
 #aipkit_settings_container .aipkit_cloud_website .aipkit_mcp_prompt code.is-plain { color: #3b4556; font-weight: 400; font-size: 12.5px; }
 #aipkit_settings_container .aipkit_cloud_website .aipkit_mcp_copy { flex: none; height: 26px; padding: 0 10px; border: 1px solid #dfe4ec; border-radius: 7px; background: #ffffff; color: #3b4556; font-family: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
 #aipkit_settings_container .aipkit_cloud_website .aipkit_mcp_copy:is(:hover, :focus-visible) { border-color: #c8d0dc; background: #f1f4f9; outline: none; }
-/* Other apps: one tab per app; the checked tab shows its steps. */
-#aipkit_settings_container .aipkit_cloud_website .aipkit_mcp_apps { display: flex; gap: 4px; margin: 12px 14px 2px; padding: 3px; border-radius: 9px; background: #f1f3f7; }
-#aipkit_settings_container .aipkit_cloud_website .aipkit_mcp_apps label { display: flex; flex: 1; margin: 0; cursor: pointer; }
-#aipkit_settings_container .aipkit_cloud_website .aipkit_mcp_apps input { position: absolute; opacity: 0; pointer-events: none; }
-#aipkit_settings_container .aipkit_cloud_website .aipkit_mcp_apps span { flex: 1; padding: 5px 6px; border-radius: 7px; color: #5f6b7a; font-size: 12.5px; font-weight: 600; text-align: center; }
-#aipkit_settings_container .aipkit_cloud_website .aipkit_mcp_apps input:checked + span { background: #ffffff; color: #172033; box-shadow: 0 1px 2px rgba(16, 24, 40, 0.08); }
-#aipkit_settings_container .aipkit_cloud_website .aipkit_mcp_apps input:focus-visible + span { background: #e6ebfb; color: #172033; }
-#aipkit_settings_container .aipkit_cloud_website [data-mcp-app] { display: none; }
-#aipkit_settings_container .aipkit_cloud_website .aipkit_mcp_setup_card:has(input[value="cursor"]:checked) [data-mcp-app="cursor"],
-#aipkit_settings_container .aipkit_cloud_website .aipkit_mcp_setup_card:has(input[value="claude-code"]:checked) [data-mcp-app="claude-code"],
-#aipkit_settings_container .aipkit_cloud_website .aipkit_mcp_setup_card:has(input[value="any"]:checked) [data-mcp-app="any"] { display: block; }
-/* Foot: quiet folds (manual setup, Having trouble?) and, for other apps, the setup link. */
+/* Secondary help and setup links. */
 #aipkit_settings_container .aipkit_cloud_website .aipkit_mcp_setup_foot { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px 18px; padding: 10px 14px 12px; border-top: 1px solid #eef1f5; border-radius: 0 0 12px 12px; background: #fafbfc; }
 #aipkit_settings_container .aipkit_cloud_website .aipkit_mcp_setup_foot > details { min-width: 0; }
 #aipkit_settings_container .aipkit_cloud_website .aipkit_mcp_setup_foot > details[open] { flex-basis: 100%; }
@@ -366,8 +357,6 @@ details.description .aipkit_privacy_list li { margin: 2px 0; }
 #aipkit_settings_container .aipkit_cloud_website .aipkit_mcp_setup_foot summary::after { content: " ›"; }
 #aipkit_settings_container .aipkit_cloud_website .aipkit_mcp_setup_foot details[open] > summary::after { content: " ⌄"; }
 #aipkit_settings_container .aipkit_cloud_website .aipkit_mcp_setup_foot summary:is(:hover, :focus-visible) { color: #172033; text-decoration: underline; text-underline-offset: 2px; outline: none; }
-#aipkit_settings_container .aipkit_cloud_website .aipkit_mcp_foot_link { color: #3f5fe8; font-size: 12.5px; font-weight: 600; text-decoration: none; }
-#aipkit_settings_container .aipkit_cloud_website .aipkit_mcp_foot_link:is(:hover, :focus-visible) { text-decoration: underline; text-underline-offset: 2px; outline: none; }
 #aipkit_settings_container .aipkit_cloud_website .aipkit_mcp_trouble ul { margin: 8px 0 2px; padding: 0; list-style: none; color: #5f6b7a; font-size: 12.5px; }
 #aipkit_settings_container .aipkit_cloud_website .aipkit_mcp_trouble li { margin: 0; padding: 6px 0; }
 #aipkit_settings_container .aipkit_cloud_website .aipkit_mcp_trouble li + li { border-top: 1px dashed #e8ecf2; }

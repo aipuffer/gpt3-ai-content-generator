@@ -45,7 +45,7 @@ window.aipkit_initManageWebsite = function () {
     const panel = () => settings.querySelector('#aipkit_cloud_website');
     const focusIdentity = (current) => {
         const element = current.contains(document.activeElement) ? document.activeElement : null;
-        return element ? { app: element.closest('.aipkit_mcp_apps') ? element.value : null, id: element.id, name: element.getAttribute('name'), action: element.dataset.mcpAction, level: element.hasAttribute('data-mcp-level'), grant: element.dataset.mcpGrant || element.closest('.aipkit_mcp_menu')?.querySelector('[data-mcp-grant]')?.dataset.mcpGrant, menu: element.hasAttribute('data-mcp-menu-toggle') } : null;
+        return element ? { id: element.id, name: element.getAttribute('name'), action: element.dataset.mcpAction, level: element.hasAttribute('data-mcp-level'), grant: element.dataset.mcpGrant || element.closest('.aipkit_mcp_menu')?.querySelector('[data-mcp-grant]')?.dataset.mcpGrant, menu: element.hasAttribute('data-mcp-menu-toggle') } : null;
     };
     const apply = (data, preserveDraft = true, requestedFocus) => {
         const current = panel();
@@ -67,7 +67,6 @@ window.aipkit_initManageWebsite = function () {
         const handoff = current.querySelector('[data-mcp-handoff]');
         const setupDraft = preserveDraft && handoff?.dataset.mcpGrant ? {
             grant: handoff.dataset.mcpGrant,
-            app: handoff.querySelector('.aipkit_mcp_apps input:checked')?.value,
             folds: [...handoff.querySelectorAll('details')].map(fold => fold.open),
         } : null;
         // Keep the existing elements: the shared panel code owns its focus trap and close state.
@@ -110,7 +109,6 @@ window.aipkit_initManageWebsite = function () {
         }
         const nextHandoff = current.querySelector('[data-mcp-handoff]');
         if (setupDraft && setupDraft.grant === nextHandoff?.dataset.mcpGrant) {
-            nextHandoff.querySelectorAll('.aipkit_mcp_apps input').forEach(input => { input.checked = input.value === setupDraft.app; });
             nextHandoff.querySelectorAll('details').forEach((fold, index) => { fold.open = setupDraft.folds[index] === true; });
         }
         syncConnectSummary(current);
@@ -119,17 +117,18 @@ window.aipkit_initManageWebsite = function () {
             const url = new URL(data.pair.connect_url);
             if (url.protocol !== 'https:' || url.hostname !== 'mcp.aipuffer.org'
                 || url.port || url.username || url.password || url.pathname !== '/connect' || url.hash) throw new Error('invalid_response');
-            url.searchParams.set('launch', '1');
-            // Each assistant's steps open from step 1 (another app from its foot link); one set shows.
+            if (!url.searchParams.get('ticket')) throw new Error('invalid_response');
+            const hint = ['chatgpt', 'claude', 'gemini'].includes(data.pair.client_hint) ? data.pair.client_hint : 'other';
+            if (hint === 'other') url.searchParams.set('surface', 'apps');
+            else url.searchParams.set('launch', '1');
             current.querySelectorAll('[data-mcp-connect-link]').forEach(link => { link.href = url.href; });
-            const hint = ['chatgpt', 'claude'].includes(data.pair.client_hint) ? data.pair.client_hint : 'other';
             current.querySelectorAll('[data-mcp-instructions]').forEach(item => { item.hidden = item.dataset.mcpInstructions !== hint; });
             current.querySelector('[data-mcp-handoff]').hidden = false;
         }
         syncCountdown();
         if (focusKey) {
             const matches = [...current.querySelectorAll('button, input, select, a')];
-            const restored = preserveDraft ? matches.find(el => focusKey.app ? el.closest('.aipkit_mcp_apps') && el.value === focusKey.app : focusKey.id ? el.id === focusKey.id : focusKey.name ? el.getAttribute('name') === focusKey.name : focusKey.action ? el.dataset.mcpAction === focusKey.action && el.dataset.mcpGrant === focusKey.grant : focusKey.menu ? el.hasAttribute('data-mcp-menu-toggle') && el.closest('.aipkit_mcp_menu')?.querySelector('[data-mcp-grant]')?.dataset.mcpGrant === focusKey.grant : focusKey.level ? el.hasAttribute('data-mcp-level') && el.dataset.mcpGrant === focusKey.grant : false) : null;
+            const restored = preserveDraft ? matches.find(el => focusKey.id ? el.id === focusKey.id : focusKey.name ? el.getAttribute('name') === focusKey.name : focusKey.action ? el.dataset.mcpAction === focusKey.action && el.dataset.mcpGrant === focusKey.grant : focusKey.menu ? el.hasAttribute('data-mcp-menu-toggle') && el.closest('.aipkit_mcp_menu')?.querySelector('[data-mcp-grant]')?.dataset.mcpGrant === focusKey.grant : focusKey.level ? el.hasAttribute('data-mcp-level') && el.dataset.mcpGrant === focusKey.grant : false) : null;
             const visible = el => el && el.getClientRects().length && !el.disabled && !el.closest('[aria-hidden="true"]');
             const fallback = data.message ? current.querySelector('[data-mcp-feedback]') : settings.querySelector('#aipkit_cloud_panel_title');
             const target = visible(restored) ? restored : visible(fallback) ? fallback : card()?.querySelector('[data-aipkit-provider-settings-open]');
@@ -196,16 +195,45 @@ window.aipkit_initManageWebsite = function () {
         event.preventDefault();
         if (form.reportValidity()) {
             const fields = Object.fromEntries(new FormData(form));
-            // Each Set up button names its assistant (ChatGPT, Claude or another app).
+            // Each Set up button names its assistant (a directory client or another app).
             setupButton = event.submitter || null;
             if (setupButton?.name === 'client') fields.client = setupButton.value;
             if (setupButton?.hasAttribute('data-mcp-restart')) {
                 fields.access_level = setupButton.dataset.mcpAccess;
                 fields.act_as = setupButton.dataset.mcpUser;
             }
+            // Reserve the tab during the click. A blocked popup still has the Continue setup link.
+            let tab;
+            if (fields.client === 'other') {
+                // Reuse only this website's unexpired guide with the same user and safety level.
+                const current = panel()?.querySelector('[data-mcp-handoff]:not([hidden])');
+                const guide = current?.querySelector('[data-mcp-instructions="other"]:not([hidden])');
+                const original = guide?.querySelector('[data-mcp-restart]')?.dataset;
+                const link = guide?.querySelector('[data-mcp-connect-link][href]');
+                if (link && original && Number(current.dataset.mcpExpires) * 1000 > Date.now()
+                    && fields.access_level === original.mcpAccess && (!fields.act_as || fields.act_as === original.mcpUser)) {
+                    link.click();
+                    return;
+                }
+                try {
+                    tab = window.open('', '_blank');
+                    if (tab) tab.opener = null;
+                } catch (_) { tab?.close(); tab = null; }
+            }
             void (async () => {
-                const check = await request('diagnostics');
-                if (check?.websiteBlocked === false) await request('connect', fields);
+                try {
+                    const check = await request('diagnostics');
+                    if (check?.websiteBlocked !== false) return;
+                    const result = await request('connect', fields);
+                    if (!tab || tab.closed || result?.pair?.client_hint !== 'other') return;
+                    const link = panel()?.querySelector('[data-mcp-instructions="other"] [data-mcp-connect-link][href]');
+                    if (link) {
+                        try {
+                            tab.location.replace(link.href);
+                            tab = null;
+                        } catch (_) { /* Continue setup is still available in the panel. */ }
+                    }
+                } finally { tab?.close(); }
             })();
         }
     });
@@ -277,7 +305,8 @@ window.aipkit_initManageWebsite = function () {
             return;
         }
         closeMenus();
-        const run = () => void request(button.dataset.mcpAction, button.dataset.mcpGrant ? { grant_id: button.dataset.mcpGrant } : {});
+        const run = () => void request(button.dataset.mcpAction, button.dataset.mcpGrant
+            ? { grant_id: button.dataset.mcpGrant } : button.dataset.mcpAction === 'view' ? { surface: 'website' } : {});
         // Turn off asks first, in the plugin's own confirmation dialog.
         if (button.dataset.confirmText) {
             if (typeof window.aipkit_showConfirmModal !== 'function') {
@@ -309,20 +338,45 @@ window.aipkit_initManageWebsite = function () {
         check: (id, signal) => window.aipkit_apiRequest('aipkit_mcp_settings', { _wpnonce: panel()?.querySelector('[data-mcp-nonce]').value, mcp_action: 'assistant_status', grant_id: id }, { signal, timeout: 12000 }),
         changed: () => request('view', {}, true),
     });
-    const observer = new MutationObserver(() => { if (!settings.isConnected) dispose.abort(); else { pendingWatch.sync(); syncCountdown(); } });
+    // Check once on entry. Keep the controls usable and ignore a late response
+    // after a user action, a different Cloud account, or a closed panel.
+    let websiteVisible = false;
+    let accessRead = 0;
+    const syncWebsite = () => {
+        const visible = visibleWebsite();
+        if (visible !== websiteVisible) {
+            websiteVisible = visible;
+            const read = ++accessRead;
+            if (visible && !busy && panel().querySelector('.aipkit_mcp_row:is([data-state="active"],[data-state="paused"])')) {
+                const expected = revision;
+                const cloud = cloudConnectionRevision();
+                const current = () => !dispose.signal.aborted && !busy && read === accessRead && expected === revision
+                    && cloud === cloudConnectionRevision() && visibleWebsite();
+                // Always use the latest local view. A previous request may have
+                // saved the revocation after the user closed the panel.
+                void window.aipkit_apiRequest('aipkit_mcp_settings', {
+                    _wpnonce: panel().querySelector('[data-mcp-nonce]').value, mcp_action: 'view', surface: 'website',
+                }, { isCurrent: current }).then(data => {
+                    if (current()) { revision++; apply(data); }
+                }).catch(() => { /* Keep the last known state on a failed background check. */ });
+            }
+        }
+        pendingWatch.sync();
+        syncCountdown();
+    };
+    const observer = new MutationObserver(() => { if (!settings.isConnected) dispose.abort(); else syncWebsite(); });
     observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden', 'data-cloud-tab'] });
     dispose.signal.addEventListener('abort', () => observer.disconnect(), { once: true });
-    window.addEventListener('pagehide', () => { pageHidden = true; clearSetupCopies(); pendingWatch.invalidate(); syncCountdown(); }, { signal: dispose.signal });
-    window.addEventListener('pageshow', () => { pageHidden = false; pendingWatch.sync(true); syncCountdown(); }, { signal: dispose.signal });
-    document.addEventListener('visibilitychange', () => { pendingWatch.sync(true); syncCountdown(); }, { signal: dispose.signal });
+    window.addEventListener('pagehide', () => { pageHidden = true; clearSetupCopies(); pendingWatch.invalidate(); syncWebsite(); }, { signal: dispose.signal });
+    window.addEventListener('pageshow', () => { pageHidden = false; pendingWatch.sync(true); syncWebsite(); }, { signal: dispose.signal });
+    document.addEventListener('visibilitychange', () => { pendingWatch.sync(true); syncWebsite(); }, { signal: dispose.signal });
     window.addEventListener('aipkit:cloud-connection-changed', () => { pendingWatch.invalidate(); revision++; if (settings.isConnected) void request('view'); }, { signal: dispose.signal });
     // Back from an assistant's approval page: refresh whatever shows this state, the card or the open panel.
     window.addEventListener('focus', () => {
-        if (visibleWebsite() && panel()?.querySelector('[data-mcp-pending]')) pendingWatch.sync(true);
+        if (visibleWebsite()) { syncWebsite(); pendingWatch.sync(true); }
         else if (settings.isConnected && (settings.querySelector('[data-aipkit-settings-section="connections"]')?.hidden === false || settings.querySelector('#aipkit_cloud_panel.aipkit-active'))) void request('view');
     }, { signal: dispose.signal });
     window.aipkitMcpSettingsController = { dispose, read: () => settings.isConnected ? window.aipkit_apiRequest('aipkit_mcp_settings', { _wpnonce: panel()?.querySelector('[data-mcp-nonce]').value, mcp_action: 'view' }) : null, apply: data => { if (data && settings.isConnected && !busy) { revision++; apply(data); } } };
     watchCloudConnection('mcp-settings', () => window.aipkitMcpSettingsController?.read(), data => window.aipkitMcpSettingsController?.apply(data));
-    pendingWatch.sync();
-    syncCountdown();
+    syncWebsite();
 };

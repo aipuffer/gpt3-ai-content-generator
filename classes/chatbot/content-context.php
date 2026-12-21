@@ -187,6 +187,34 @@ class AIPKit_Content_Aware {
         return $facts;
     }
 
+    // WordPress stores these paths as slugs. Keep aliases in selection order.
+    private const STARTER_PAGES = [
+        'about' => ['about', 'about-us', 'who-we-are', 'hakkimizda', 'uber-uns', 'ueber-uns', 'a-propos', 'sobre-nosotros', 'sobre-nos', 'chi-siamo', 'over-ons'],
+        'services' => ['services', 'our-services', 'hizmetler', 'hizmetlerimiz', 'leistungen', 'dienstleistungen', 'nos-services', 'servicios', 'servicos', 'servizi', 'diensten'],
+        'faq' => ['faq', 'faqs', 'frequently-asked-questions', 'sss', 'sikca-sorulan-sorular', 'haufig-gestellte-fragen', 'questions-frequentes', 'preguntas-frecuentes', 'perguntas-frequentes', 'domande-frequenti', 'veelgestelde-vragen'],
+    ];
+
+    /** Discover once for a new bot. Later requests only read the saved IDs. */
+    public static function discover_website_basics(): array {
+        $query = [
+            'post_status' => 'publish', 'has_password' => false, 'suppress_filters' => false,
+            'update_post_meta_cache' => false, 'update_post_term_cache' => false,
+        ];
+        $pages = get_posts([
+            'post_type' => 'page', 'post_name__in' => array_merge(...array_values(self::STARTER_PAGES)),
+            'orderby' => 'post_name__in', 'numberposts' => 6, 'fields' => 'ids',
+        ] + $query);
+        if (get_option('show_on_front') === 'page') { array_unshift($pages, (int) get_option('page_on_front')); }
+        if ($pages) {
+            $basics = self::website_basics($pages);
+            if ($basics['sources']) { return $basics; }
+        }
+
+        // No usable pages. Read only titles and author-written excerpts, never generate excerpts.
+        $posts = get_posts(['post_type' => 'post', 'numberposts' => 3, 'orderby' => ['date' => 'DESC', 'ID' => 'DESC']] + $query);
+        return self::website_basics(['posts' => wp_list_pluck($posts, 'ID')]);
+    }
+
     /** Small public-only starter context; no rendering, shortcode execution, crawl or AI request. */
     public static function website_basics(array $page_ids): array {
         $plain = static function (string $text, int $limit): string {
@@ -195,8 +223,15 @@ class AIPKit_Content_Aware {
         $name = $plain((string) get_option('blogname', ''), 150);
         $description = $plain((string) get_option('blogdescription', ''), 300);
         $facts = ['name' => $name, 'description' => $description];
-        $questions = $name !== '' ? [__('What is this website called?', 'gpt3-ai-content-generator')] : [];
-        $has_content = $description !== '';
+        $questions = [];
+        $sources = [];
+        // Existing lists contain only page IDs. Keep posts explicitly separate so a
+        // change of post type can never turn a saved excerpt into full page text.
+        $posts = isset($page_ids['posts']);
+        $ids = $posts ? (array) $page_ids['posts'] : $page_ids;
+        $front = $posts ? 0 : (int) get_option('page_on_front');
+        // phpcs:ignore WordPress.WP.I18n.MissingArgDomain -- Match wp_install_defaults() in the WordPress core domain, including translated sample slugs.
+        $sample = $posts ? sanitize_title(_x('hello-world', 'Default post slug')) : '';
         // Do not expose raw children of membership/custom/dynamic blocks. Only plain static
         // core text and its layout containers belong in this small automatic starter context.
         $static_text = static function (array $blocks) use (&$static_text): string {
@@ -209,20 +244,63 @@ class AIPKit_Content_Aware {
             }
             return $text;
         };
-        foreach (array_slice(array_unique(array_map('absint', $page_ids)), 0, 2) as $id) {
+        foreach (array_unique(array_map('absint', array_slice($ids, 0, $posts ? 3 : 7))) as $id) {
+            if (!$id) { continue; }
             $page = get_post($id);
-            if (!$page || $page->post_type !== 'page' || $page->post_status !== 'publish' || $page->post_password !== '' || !is_post_type_viewable('page')) { continue; }
+            if (!$page || $page->post_type !== ($posts ? 'post' : 'page') || $page->post_status !== 'publish'
+                || $page->post_password !== '' || !is_post_publicly_viewable($page)) { continue; }
+            if ($posts) {
+                if ($page->post_name === 'hello-world' || $page->post_name === $sample) { continue; }
+                if (strpos($page->post_title, '<!--') !== false || strpos($page->post_title, '[') !== false) { continue; }
+                $title = $plain($page->post_title, 100);
+                if ($title === '') { continue; }
+                $post = ['title' => $title];
+                $excerpt = $page->post_excerpt;
+                if ($excerpt !== '' && strpos($excerpt, '[') === false && strpos($excerpt, '<!--') === false) {
+                    $excerpt = $plain($excerpt, 180);
+                    if ($excerpt !== '') { $post['excerpt'] = $excerpt; }
+                }
+                $facts['posts'][] = $post;
+                $sources[$id] = 'post';
+                continue;
+            }
+            $kind = $front === $id ? 'home' : 'page';
+            if ($kind !== 'home') {
+                foreach (self::STARTER_PAGES as $type => $slugs) {
+                    if (in_array($page->post_name, $slugs, true)) { $kind = $type; break; }
+                }
+            }
+            // Never parse a partial block tree. Skip oversized builder documents entirely.
+            if (strlen($page->post_content) > 256 * KB_IN_BYTES || ($kind !== 'page' && in_array($kind, $sources, true))) { continue; }
             $text = $plain($static_text(parse_blocks((string) $page->post_content)), 1100);
             if ($text === '') { continue; }
             $facts['pages'][] = ['title' => $plain($page->post_title, 100), 'text' => $text];
-            $has_content = true;
-            if (count($questions) < 2) {
-                /* translators: %s: public page title. */
-                $questions[] = sprintf(__('What does the “%s” page say?', 'gpt3-ai-content-generator'), $plain($page->post_title, 100));
-            }
+            $sources[$id] = $kind;
+            if (count($sources) === 2) { break; }
         }
-        if ($has_content) { array_unshift($questions, __('What is this website about?', 'gpt3-ai-content-generator')); }
-        return ['context' => $name !== '' || $has_content ? wp_json_encode($facts, JSON_UNESCAPED_UNICODE) : '', 'questions' => array_slice($questions, 0, 3)];
+        $has_content = $description !== '' || $sources;
+        if ($posts && $sources) {
+            if (count($sources) > 1) { $questions[] = __('What topics does this blog cover?', 'gpt3-ai-content-generator'); }
+            $questions[] = __('Which posts can I read?', 'gpt3-ai-content-generator');
+        } else {
+            foreach ($sources as $kind) {
+                switch ($kind) {
+                    case 'home': $questions[] = __('What does this website offer?', 'gpt3-ai-content-generator'); break;
+                    case 'about': $questions[] = __('Who is behind this website?', 'gpt3-ai-content-generator'); break;
+                    case 'services': $questions[] = __('What services do you offer?', 'gpt3-ai-content-generator'); break;
+                    case 'faq': $questions[] = __('What are the most common questions?', 'gpt3-ai-content-generator'); break;
+                }
+            }
+            if ($has_content && count($questions) < 2) { $questions[] = __('What is this website about?', 'gpt3-ai-content-generator'); }
+            if (!$questions && $name !== '') { $questions[] = __('What is this website called?', 'gpt3-ai-content-generator'); }
+        }
+        return [
+            'context' => $name !== '' || $has_content ? wp_json_encode($facts, JSON_UNESCAPED_UNICODE) : '',
+            'questions' => $questions,
+            'sources' => $sources,
+            'has_excerpt' => !empty(array_column($facts['posts'] ?? [], 'excerpt')),
+            'has_tagline' => $description !== '',
+        ];
     }
 
 

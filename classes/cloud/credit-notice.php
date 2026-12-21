@@ -57,7 +57,7 @@ final class CreditNotice
             $alert = ['key' => 'low', 'type' => 'warning', 'tone' => 'warning', 'icon' => 'cloud',
                 'lead' => sprintf(
                     /* translators: %s: number of credits left. */
-                    _n('Only %s AI Puffer Cloud credit left.', 'Only %s AI Puffer Cloud credits left.', $available_units === 1000 ? 1 : 2, 'gpt3-ai-content-generator'),
+                    _n('Only %s AI Puffer Cloud credit left.', 'Only %s AI Puffer Cloud credits left.', Connection::display_credit_count($available_units), 'gpt3-ai-content-generator'),
                     Connection::format_credits($available_units)
                 ),
                 'detail' => $refresh,

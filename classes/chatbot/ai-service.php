@@ -341,14 +341,6 @@ function generate_response(
     if (is_wp_error($all_formatted_results_for_instruction)) { return $all_formatted_results_for_instruction; }
 
     $base_instructions = $bot_settings['instructions'] ?? '';
-    $instruction_context_for_logging = [
-        'bot_settings' => $bot_settings,
-        'post_id' => $post_id,
-        'vector_search_results' => $all_formatted_results_for_instruction,
-        'vector_search_scores' => $vector_search_scores // Add vector search scores for logging
-    ];
-    $instructions_processed = GenerateResponse\build_final_system_instruction_logic($bot_settings, $post_id, $base_instructions, $all_formatted_results_for_instruction);
-
     $messages_prep_result = GenerateResponse\prepare_messages_for_api_logic($history, $user_message);
     $messages_payload = $messages_prep_result['messages_payload'];
     $last_openai_response_id_from_history = $messages_prep_result['last_openai_response_id_from_history'];
@@ -395,14 +387,19 @@ function generate_response(
         ];
     }
 
-    $ai_call_result = GenerateResponse\execute_ai_call_logic(
-        $ai_caller,
+    // The standard caller builds and filters the instructions once, including any retrieved context.
+    $ai_call_result = $ai_caller->make_standard_call(
         $main_provider,
         $model,
         $messages_payload,
         $final_ai_params,
-        $instructions_processed,
-        $instruction_context_for_logging
+        $base_instructions,
+        [
+            'bot_settings' => $bot_settings,
+            'post_id' => $post_id,
+            'vector_search_results' => $all_formatted_results_for_instruction,
+            'vector_search_scores' => $vector_search_scores,
+        ]
     );
 
     if (is_wp_error($ai_call_result)) {
@@ -547,32 +544,6 @@ function prepare_vector_search_context_logic(
         $frontend_active_chroma_file_upload_context_id,
         $vector_search_scores_output
     );
-}
-
-/**
- * Builds the final system instruction string using AIPKit_Instruction_Manager.
- *
- * @param array $bot_settings Settings of the specific bot.
- * @param int $post_id ID of the current post.
- * @param string $base_instructions The user-defined base instructions.
- * @param string $all_formatted_results_for_instruction Pre-formatted string of vector search results.
- * @return string The fully constructed system instruction string.
- */
-function build_final_system_instruction_logic(
-    array $bot_settings,
-    int $post_id,
-    string $base_instructions,
-    string $all_formatted_results_for_instruction
-): string {
-    $instruction_context = [
-        'base_instructions' => $base_instructions,
-        'bot_settings' => $bot_settings,
-        'post_id' => $post_id
-    ];
-    if (!empty($all_formatted_results_for_instruction)) {
-        $instruction_context['vector_search_results'] = trim($all_formatted_results_for_instruction);
-    }
-    return \WPAICG\Core\AIPKit_Instruction_Manager::build_instructions($instruction_context);
 }
 
 /**
@@ -744,37 +715,6 @@ function prepare_final_ai_params_logic(
         'final_ai_params' => $final_ai_params,
         'actual_previous_response_id_to_use' => $actual_previous_response_id_to_use
     ];
-}
-
-/**
- * Executes the AI call using AIPKit_AI_Caller.
- *
- * @param \WPAICG\Core\AIPKit_AI_Caller $ai_caller Instance of AI Caller.
- * @param string $main_provider The main AI provider.
- * @param string $model The selected AI model.
- * @param array $messages_payload The prepared messages payload for the API.
- * @param array $final_ai_params The final AI parameters.
- * @param string $instructions_processed The processed system instruction.
- * @param array $instruction_context_for_logging Context used for instruction building (for logging).
- * @return array|WP_Error The result from AI Caller.
- */
-function execute_ai_call_logic(
-    \WPAICG\Core\AIPKit_AI_Caller $ai_caller,
-    string $main_provider,
-    string $model,
-    array $messages_payload,
-    array $final_ai_params,
-    string $instructions_processed,
-    array $instruction_context_for_logging
-) {
-    return $ai_caller->make_standard_call(
-        $main_provider,
-        $model,
-        $messages_payload,
-        $final_ai_params,
-        $instructions_processed,
-        $instruction_context_for_logging // Pass context for logging
-    );
 }
 
 /**

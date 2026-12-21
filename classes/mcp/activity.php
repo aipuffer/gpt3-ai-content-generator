@@ -142,7 +142,9 @@ final class Activity
         if (!is_string($code) || !preg_match('/^[a-z0-9_]{1,80}$/D', $code)) { return null; }
         $diagnostic = $response['operation_diagnostics'] ?? [];
         $message = __('The site refused this request. Ask the assistant to check the operation before retrying.', 'gpt3-ai-content-generator');
-        if ($code === 'site_busy') {
+        if ($code === 'content_changed' && class_exists(Cli::class) && ($response['error']['message'] ?? '') === Cli::ACTIVATION_CHANGED) {
+            $message = Cli::ACTIVATION_CHANGED;
+        } elseif ($code === 'site_busy') {
             $message = ($diagnostic['execution']['lock_result'] ?? '') === 'database_error'
                 ? __('WordPress could not acquire its execution lock because the database lock query failed. Nothing ran and no action was charged.', 'gpt3-ai-content-generator')
                 : __('The website was busy and this request did not run. No action was charged. Let the current request finish before starting another.', 'gpt3-ai-content-generator');

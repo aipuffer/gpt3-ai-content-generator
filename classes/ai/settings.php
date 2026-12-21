@@ -1750,15 +1750,11 @@ class AIPKit_Providers
             $normalized_model = (string) substr($normalized_model, 7);
         }
 
-        foreach (self::get_google_stt_models() as $model_row) {
-            $model_id = is_array($model_row)
-                ? trim((string) ($model_row['id'] ?? ''))
-                : trim((string) $model_row);
-            if (strpos($model_id, 'models/') === 0) {
-                $model_id = (string) substr($model_id, 7);
-            }
-            if ($model_id !== '' && $model_id === $normalized_model) {
-                return $model_id;
+        if ($normalized_model !== '' && GoogleModelCapabilityClassifier::supports_audio_input($normalized_model)) {
+            $records = AIPKit_Model_Registry::get_catalog_records('Google');
+            if (in_array($normalized_model, array_column(self::get_google_stt_models(), 'id'), true)
+                || (($records[0]['source'] ?? '') === 'bootstrap' && self::normalize_google_text_model($normalized_model) === $normalized_model)) {
+                return $normalized_model;
             }
         }
 

@@ -36,10 +36,8 @@ $aipkit_render_account_fields = static function (string $aipkit_cloud_notice = '
         <p class="aipkit_model_sync_status aipkit_cloud_feedback <?php echo $aipkit_cloud_is_error ? 'error' : 'success'; ?>" data-aipkit-cloud-feedback role="status" aria-live="polite"><?php echo esc_html(Connection::connection_message($aipkit_cloud_notice)); ?></p>
 
         <?php if ($aipkit_cloud_display['connected']) :
-            // Whole credits, as on the Usage page and the top-bar chip; fractions only below one credit.
             $aipkit_cloud_date = static function ($iso): string { return wp_date(_x('M j', 'short renewal date', 'gpt3-ai-content-generator'), strtotime((string) $iso)); };
             $aipkit_cloud_units = $aipkit_cloud_credits === null ? null : max(0, (int) ($aipkit_cloud_credits['available'] ?? 0));
-            $aipkit_cloud_available = $aipkit_cloud_units === null ? '—' : ($aipkit_cloud_units >= 1000 || $aipkit_cloud_units === 0 ? number_format_i18n(intdiv($aipkit_cloud_units, 1000)) : Connection::format_credits($aipkit_cloud_units));
             $aipkit_cloud_refresh = $aipkit_cloud_credits['allowance']['nextRefresh'] ?? null;
             ?>
             <?php // AI Puffer Cloud as an AI provider: the account in one line (balance and account live on Home), then the default model. ?>
@@ -64,12 +62,14 @@ $aipkit_render_account_fields = static function (string $aipkit_cloud_notice = '
                             <span><?php
                                 if ($aipkit_cloud_units === null) {
                                     esc_html_e('Balance unavailable right now', 'gpt3-ai-content-generator');
-                                } elseif ($aipkit_cloud_refresh) {
-                                    /* translators: 1: available AI credits. 2: date the free credits renew. */
-                                    echo esc_html(sprintf(__('%1$s credits · renews %2$s', 'gpt3-ai-content-generator'), $aipkit_cloud_available, $aipkit_cloud_date($aipkit_cloud_refresh)));
                                 } else {
-                                    /* translators: %s: available AI credits. */
-                                    echo esc_html(sprintf(__('%s credits', 'gpt3-ai-content-generator'), $aipkit_cloud_available));
+                                    $aipkit_cloud_count = Connection::display_credit_count($aipkit_cloud_units);
+                                    $aipkit_cloud_available = Connection::format_credits($aipkit_cloud_units);
+                                    echo esc_html($aipkit_cloud_refresh
+                                        /* translators: 1: available AI credits. 2: date the free credits renew. */
+                                        ? sprintf(_n('%1$s credit · renews %2$s', '%1$s credits · renews %2$s', $aipkit_cloud_count, 'gpt3-ai-content-generator'), $aipkit_cloud_available, $aipkit_cloud_date($aipkit_cloud_refresh))
+                                        /* translators: %s: available AI credits. */
+                                        : sprintf(_n('%s credit', '%s credits', $aipkit_cloud_count, 'gpt3-ai-content-generator'), $aipkit_cloud_available));
                                 }
                             ?></span>
                         </span>
@@ -113,7 +113,7 @@ $aipkit_render_account_fields = static function (string $aipkit_cloud_notice = '
                     <div class="aipkit_cloud_hero_tile">
                         <strong><?php echo esc_html(number_format_i18n(2000)); ?></strong>
                         <span class="aipkit_cloud_hero_tile_label"><?php esc_html_e('website actions', 'gpt3-ai-content-generator'); ?></span>
-                        <span class="aipkit_cloud_hero_text"><?php esc_html_e('Let ChatGPT or Claude read posts, write drafts and publish with your approval.', 'gpt3-ai-content-generator'); ?></span>
+                        <span class="aipkit_cloud_hero_text"><?php esc_html_e('Use ChatGPT, Claude or Gemini to read posts, write drafts and update your site.', 'gpt3-ai-content-generator'); ?></span>
                     </div>
                 </div>
                 <p class="aipkit_cloud_hero_text"><?php esc_html_e('Verify your email to receive free AI credits. Connect an assistant to start your monthly website actions.', 'gpt3-ai-content-generator'); ?></p>
@@ -143,7 +143,7 @@ $aipkit_render_account_fields = static function (string $aipkit_cloud_notice = '
                     '<a href="' . esc_url(Connection::PRIVACY_URL) . '" target="_blank" rel="noopener noreferrer">' . esc_html__('privacy policy', 'gpt3-ai-content-generator') . '</a>'
                 ); ?></span></label>
                 <?php if (!$aipkit_cloud_display['registered'] && !$aipkit_cloud_display['confirm_email']) : ?>
-                    <label class="aipkit_cloud_check"><input type="checkbox" name="cloud_marketing" value="yes"> <span><?php esc_html_e('Email me product news and tips (optional).', 'gpt3-ai-content-generator'); ?></span></label>
+                    <label class="aipkit_cloud_check"><input type="checkbox" name="cloud_marketing" value="yes"> <span><?php esc_html_e('Email me product updates, tips and occasional offers.', 'gpt3-ai-content-generator'); ?></span></label>
                 <?php endif; ?>
                 <?php echo Connection::privacy_details_html(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Renderer escapes all values. ?>
                 <?php if ($aipkit_cloud_display['confirm_email']) : ?>

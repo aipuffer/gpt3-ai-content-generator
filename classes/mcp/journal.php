@@ -23,14 +23,14 @@ final class Journal
         return is_array($row) ? $row : null;
     }
 
-    public static function nonce(string $nonce): bool
+    public static function nonce(string $nonce, int $lifetime = 600): bool
     {
         global $wpdb;
         $table = Schema::table('nonces');
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Uncached atomic journal/nonce state; table names are allowlisted by Schema and every external value is prepared.
         $wpdb->query($wpdb->prepare("DELETE FROM $table WHERE expires_at < %d LIMIT 100", time()));
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Uncached atomic journal/nonce state; table names are allowlisted by Schema and every external value is prepared.
-        return $wpdb->query($wpdb->prepare("INSERT IGNORE INTO $table (nonce, expires_at) VALUES (%s, %d)", $nonce, time() + 600)) === 1;
+        return $wpdb->query($wpdb->prepare("INSERT IGNORE INTO $table (nonce, expires_at) VALUES (%s, %d)", $nonce, time() + $lifetime)) === 1;
     }
 
     public static function fence(string $id, object $body, array $grant): bool

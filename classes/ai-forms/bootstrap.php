@@ -34,6 +34,11 @@ class AIPKit_AI_Form_Initializer
         if (class_exists(AIPKit_AI_Form_Shortcode::class)) {
             $shortcode_handler = new AIPKit_AI_Form_Shortcode();
             add_shortcode('aipkit_ai_form', [$shortcode_handler, 'render_shortcode']);
+            // Metadata extraction discards form markup and can consume its one-time assets.
+            add_filter('slim_seo_skipped_shortcodes', static function (array $tags): array {
+                $tags[] = 'aipkit_ai_form';
+                return $tags;
+            });
         }
 
         if (!wp_doing_ajax()) {

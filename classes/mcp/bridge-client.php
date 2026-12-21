@@ -175,7 +175,7 @@ final class BridgeClient {
 	 * Creates a pending grant and returns the bridge's connect URL. The assistant acts as the current user, or as
 	 * $acting_user when an administrator chose another account (Settings checks who may choose).
 	 */
-	public static function pair( $access_level, $client_hint, $acting_user = null ) {
+	public static function pair( $access_level, $client_hint, $acting_user = null, $setup_group = '' ) {
 		if ( ! Store::has_consent() ) {
 			return new WP_Error( 'consent_required', 'Agree to the site management disclosure first.' );
 		}
@@ -219,7 +219,7 @@ final class BridgeClient {
 				'access_level'  => $access_level,
 				'profile'       => 'full',
 				'client_hint'   => $client_hint,
-			)
+			) + ( $setup_group !== '' ? array( 'setup_group' => $setup_group ) : array() )
 		);
 		if ( is_wp_error( $data ) ) {
 			Store::set_state( $grant['grant_id'], 'revoked' );
@@ -264,7 +264,7 @@ final class BridgeClient {
             || ($data['grant_id'] ?? null) !== $grant_id) { return new WP_Error('invalid_status', 'Invalid connection status.'); }
         if ('active' === $data['state'] && (!is_string($data['connection_id'] ?? null) || $data['connection_id'] === '' || !is_string($data['client_name'] ?? null))) { return new WP_Error('invalid_status', 'Invalid connection status.'); }
 		if ( 'active' === $data['state'] && 'pending' === $grant['state'] ) {
-			Store::bind_pending( $grant_id, (string) $data['connection_id'], sanitize_text_field( (string) $data['client_name'] ) );
+			Store::bind_pending( $grant_id, (string) $data['connection_id'], sanitize_text_field( (string) $data['client_name'] ), $data['approved_app'] ?? '', $data['setup_group'] ?? '' );
 
 			$grant = Store::grant( $grant_id );
 		}
@@ -302,9 +302,15 @@ final class BridgeClient {
         return self::request('POST', '/site/v1/readiness', $body, 30);
     }
 
-	public static function site_status() {
-		return self::request( 'GET', '/site/v1/status' );
+	public static function site_status( $timeout = 15 ) {
+		return self::request( 'GET', '/site/v1/status', null, $timeout );
 	}
+
+    /** Read-only fallback for a grant older than the site status history window. */
+    public static function confirms_revocation(string $id): bool {
+        $reply = self::request('GET', '/site/v1/pairing/status?grant_id=' . rawurlencode($id), null, 3);
+        return is_array($reply) && ($reply['grant_id'] ?? null) === $id && ($reply['state'] ?? null) === 'revoked';
+    }
 
     public static function scopes($level) {
         return Registry::scopes((string) $level);

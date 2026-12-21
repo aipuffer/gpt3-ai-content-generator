@@ -39,7 +39,7 @@ $period_options = [
     30 => __('Last 30 days', 'gpt3-ai-content-generator'),
     90 => __('Last 90 days', 'gpt3-ai-content-generator'),
 ];
-// Website activity: what ChatGPT and Claude read and changed here (website management, AI Puffer Cloud).
+// Website activity: what connected assistants read and changed here (website management, AI Puffer Cloud).
 $website_activity = $cloud_allowed && class_exists('\\WPAICG\\Mcp\\Activity');
 $website_connected = $cloud_allowed && \WPAICG\Mcp\Identity::active();
 $activity_views = [

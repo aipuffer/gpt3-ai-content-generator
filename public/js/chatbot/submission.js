@@ -322,7 +322,14 @@
           botId,
           config,
           messagesEl,
-          (...args) => terminal(actions.handleError, ...args),
+          (message, network, scroll, restoreDraft) => {
+            // Only the current plain-text submission can be offered for manual retry.
+            if (restoreDraft && isCurrent() && !imageDataPayload && !activeFileContext && !inputField.value) {
+              inputField.value = userText;
+              window.aipkit_autoResizeTextarea?.(inputField);
+            }
+            terminal(actions.handleError, message, network, scroll);
+          },
           () => terminal(actions.handleCompletion,
             state.currentStreamMessageId, wasNewConversation),
           state.webSearchToolActive,

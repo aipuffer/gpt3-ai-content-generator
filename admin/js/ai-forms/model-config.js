@@ -254,7 +254,10 @@
     const requestedProvider = requestedProviderOption
       ? requestedProviderOption.value
       : providerSelect.value || "";
-    const requestedModel = selectedValue || modelField.value || "";
+    const catalog = window.aipkit_dashboard?.modelCatalog;
+    const catalogKey = catalog?.providerCatalogs?.[aipkitForms_normalizeProviderKey(requestedProvider)]?.text_generation;
+    const restricted = Boolean(catalog?.textFallbacks?.[catalogKey]);
+    const requestedModel = selectedValue || (restricted ? "" : modelField.value) || "";
 
     if (requestedProviderOption && allModelsData[aipkitForms_normalizeProviderKey(requestedProvider)]?.length) {
       delete requestedProviderOption.dataset.unavailable;
@@ -350,10 +353,16 @@
       );
     }
 
-    preferredOption =
-      preferredOption ||
-      aipkitForms_findFirstAiOptionForProvider(combinedSelect, requestedProvider) ||
-      firstOverallOption;
+    if (!preferredOption && firstOverallOption) {
+      if (restricted) {
+        // Keep the picker usable without selecting a paid model for the owner.
+        preferredOption = new Option(__("Select a model", "gpt3-ai-content-generator"), "");
+        preferredOption.dataset.provider = requestedProvider;
+        combinedSelect.insertBefore(preferredOption, combinedSelect.firstChild);
+      } else {
+        preferredOption = aipkitForms_findFirstAiOptionForProvider(combinedSelect, requestedProvider) || firstOverallOption;
+      }
+    }
 
     if (preferredOption) {
       combinedSelect.value = preferredOption.value;

@@ -1131,7 +1131,7 @@ class AIPKit_Bot_Settings_Getter
             if (in_array($key, ['_aipkit_token_guest_limit', '_aipkit_token_user_limit'], true)) {
                 return ($value === '') ? '' : $value; // Return empty string as is, otherwise actual value
             }
-            if (in_array($key, ['_aipkit_tts_provider', '_aipkit_stt_provider', '_aipkit_chat_image_model_id', '_aipkit_vector_embedding_provider', '_aipkit_vector_embedding_model'], true)
+            if (in_array($key, ['_aipkit_instructions', '_aipkit_tts_provider', '_aipkit_stt_provider', '_aipkit_chat_image_model_id', '_aipkit_vector_embedding_provider', '_aipkit_vector_embedding_model'], true)
                 && (($prefetched_meta !== null && array_key_exists($key, $prefetched_meta)) || metadata_exists('post', $bot_id, $key))) {
                 return $value;
             }
@@ -2689,7 +2689,9 @@ function sanitize_settings_logic(array $raw_settings, int $bot_id): array
         ? $raw_theme_preset_key
         : '';
     $sanitized['theme_dimension_overrides'] = BotSettingsManager::normalize_theme_dimension_overrides($raw_settings['theme_dimension_overrides'] ?? '');
-    $sanitized['instructions'] = isset($raw_settings['instructions']) ? AIPKit_Prompt_Sanitizer::sanitize($raw_settings['instructions']) : '';
+    if (isset($raw_settings['instructions']) && is_string($raw_settings['instructions'])) {
+        $sanitized['instructions'] = AIPKit_Prompt_Sanitizer::sanitize($raw_settings['instructions']);
+    }
     $sanitized['popup_enabled'] = isset($raw_settings['popup_enabled'])
         ? (($raw_settings['popup_enabled'] === '1') ? '1' : '0')
         : BotSettingsManager::DEFAULT_POPUP_ENABLED;
@@ -3246,7 +3248,9 @@ function save_meta_fields_logic(int $botId, array $sanitized_settings)
         delete_post_meta($botId, '_aipkit_theme_preset_key');
     }
     update_post_meta($botId, '_aipkit_theme_dimension_overrides', $sanitized_settings['theme_dimension_overrides'] ?? '');
-    update_post_meta($botId, '_aipkit_instructions', $sanitized_settings['instructions']);
+    if (isset($sanitized_settings['instructions'])) {
+        update_post_meta($botId, '_aipkit_instructions', wp_slash($sanitized_settings['instructions']));
+    }
     update_post_meta($botId, '_aipkit_deploy_mode', $sanitized_settings['deploy_mode']);
     update_post_meta($botId, '_aipkit_popup_enabled', $sanitized_settings['popup_enabled']);
     update_post_meta($botId, '_aipkit_popup_position', $sanitized_settings['popup_position']);

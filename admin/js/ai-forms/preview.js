@@ -172,9 +172,6 @@ import { bindDialogKeydown } from "./editor-dialogs.js";
         if (data.config) {
           window.aipkit_ai_forms_public_config = data.config;
         }
-        if (data.models) {
-          window.aipkit_ai_forms_models = data.models;
-        }
         if (data.assets && data.assets.css) {
           Object.values(data.assets.css).forEach(loadCss);
         }

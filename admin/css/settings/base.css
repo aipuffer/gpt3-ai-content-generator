@@ -2613,7 +2613,7 @@ hr.aipkit_hr {
 #aipkit_settings_container .aipkit_settings_provider_card_action:focus-visible::after {
     box-shadow: inset 0 0 0 2px rgba(63, 95, 232, 0.3);
 }
-/* Manage my website, off: Connect ChatGPT and Connect Claude sit above the row's own click area. */
+/* Manage my website, off: Assistant shortcuts sit above the row's own click area. */
 #aipkit_settings_container .aipkit_mcp_card_start {
     position: relative;
     z-index: 1;
@@ -3540,6 +3540,7 @@ hr.aipkit_hr {
     cursor: pointer;
 }
 :is(#aipkit_settings_container, #aipkit_stats_container, .aipkit_connect_dialog) .aipkit_cloud_check input {
+    flex: none;
     margin-top: 2px;
 }
 

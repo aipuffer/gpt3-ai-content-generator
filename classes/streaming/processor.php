@@ -8,6 +8,7 @@ use WPAICG\Core\Providers\ProviderStrategyInterface;
 use WPAICG\Core\TokenManager\AIPKit_Token_Manager;
 use WPAICG\Core\Providers\ProviderStrategyFactory;
 use WPAICG\Core\Providers\OpenAI\OpenAIApiMode;
+use WPAICG\Core\Providers\Google\Interactions\GoogleInteractionsErrorParser;
 use WPAICG\AIPKit_Providers;
 use WPAICG\Core\AIPKit_Payload_Sanitizer;
 use WPAICG\Core\AIPKit_HTTP_Request;
@@ -438,8 +439,14 @@ function start_stream_logic(
                 $triggers->error($transport_error_code, $transport_error, $curl_error_num ? 'stream_curl_execution' : 'stream_http_execution', $final_http_code);
             }
         } elseif ($final_http_code >= 400 && !$processorInstance->get_data_sent_to_frontend_status() && !$processorInstance->get_error_occurred_status()) {
-            $api_error_message = $strategy->parse_error_response(trim($processorInstance->get_incomplete_sse_buffer()), $final_http_code);
-            $formatter->send_sse_error("API Error: {$api_error_message}", false);
+            $body = trim($processorInstance->get_incomplete_sse_buffer());
+            $recovery = '';
+            if ($provider === 'Google' && in_array($stream_context, ['chat', 'ai_forms'], true) && in_array($final_http_code, [429, 503], true)) {
+                $error = GoogleInteractionsErrorParser::parse($body, $final_http_code);
+                $recovery = GoogleInteractionsErrorParser::recovery_message($final_http_code, $error['message'], $error['details']);
+            }
+            $api_error_message = $recovery ?: $strategy->parse_error_response($body, $final_http_code);
+            $formatter->send_sse_error($recovery ?: "API Error: {$api_error_message}", false, $recovery ? ['restore_draft' => true] : []);
             $processorInstance->set_error_occurred_status(true);
             log_bot_error_logic($processorInstance, "API Error ({$final_http_code}): {$api_error_message}");
             if ($triggers) {
@@ -558,6 +565,17 @@ function process_stream_chunk_logic(\WPAICG\Core\Stream\Processor\SSEStreamProce
         $processorInstance->set_data_sent_to_frontend_status(true);
     }
 
+    // Google can also reject a request inside an already-open HTTP 200 stream.
+    if ($parsed['is_error'] && $processorInstance->get_current_provider() === 'Google'
+        && in_array($processorInstance->get_current_stream_context(), ['chat', 'ai_forms'], true) && is_wp_error($parsed['error'] ?? null)) {
+        $error = $parsed['error'];
+        $data = $error->get_error_data();
+        $recovery = GoogleInteractionsErrorParser::recovery_message((int) ($data['status_code'] ?? 0), $error->get_error_message(), $data['provider_details'] ?? []);
+        $parsed['delta'] = $recovery ?: __('Gemini could not complete this request.', 'gpt3-ai-content-generator');
+        if ($recovery && !$processorInstance->get_full_bot_response() && empty($parsed['output_deltas'])) {
+            $parsed['error_data']['restore_draft'] = true;
+        }
+    }
     if ($parsed['is_error'] && $parsed['delta']) {
          $parse_error = $parsed['delta'];
          $processorInstance->stream_parse_error = $parse_error;

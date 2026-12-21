@@ -351,9 +351,11 @@ function get_models_logic(GoogleProviderStrategy $strategy_instance, array $api_
         $status_code = (int) wp_remote_retrieve_response_code($response);
         $body = (string) wp_remote_retrieve_body($response);
         if ($status_code !== 200) {
+            $details = json_decode($body, true)['error']['details'] ?? [];
             return new WP_Error(
                 'api_error_google_models_logic',
-                sprintf('Google API Error (HTTP %d): %s', $status_code, esc_html(GoogleResponseParser::parse_error($body, $status_code)))
+                sprintf('Google API Error (HTTP %d): %s', $status_code, esc_html(GoogleResponseParser::parse_error($body, $status_code))),
+                ['status' => $status_code, 'invalid_key' => in_array('API_KEY_INVALID', array_column((array) $details, 'reason'), true)]
             );
         }
 

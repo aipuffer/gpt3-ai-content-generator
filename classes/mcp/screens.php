@@ -46,7 +46,7 @@ final class Screens
     /** The assistant's name as the owner chose or the bridge reported it. */
     public static function client_label(?array $grant): string
     {
-        $hints = ['chatgpt' => 'ChatGPT', 'claude' => 'Claude'];
+        $hints = Registry::ASSISTANTS;
         if (!$grant) { return __('your assistant', 'gpt3-ai-content-generator'); }
         return (string) ($grant['client_name'] ?: ($hints[$grant['client_hint']] ?? __('your assistant', 'gpt3-ai-content-generator')));
     }
@@ -378,6 +378,10 @@ final class Screens
         }
         // What the acting user may do now; the change is checked again when it runs.
         $preview = Registry::as_actor($row, static function () use ($row) { return call_user_func(Registry::get($row['tool'])['prepare'], json_decode((string) $row['args'])); });
+        if (class_exists(Cli::class) && ($preview['error']['message'] ?? '') === Cli::ACTIVATION_CHANGED) {
+            self::message('warning', __('This change can’t run now', 'gpt3-ai-content-generator'), Cli::ACTIVATION_CHANGED, [$dashboard]);
+            return;
+        }
         if ($preview['state'] !== 'pending_approval') {
             /* translators: %s: assistant name. */
             self::message('warning', __('This change can’t run now', 'gpt3-ai-content-generator'), sprintf(__('The site would refuse it: the WordPress user it runs as may no longer be allowed, or what it changes is no longer available. Nothing was changed. Ask %s to check its current status.', 'gpt3-ai-content-generator'), $assistant), [$dashboard]);

@@ -6,6 +6,13 @@ export function bindAccountEmail(root, { busy, refresh, onEdit = () => {} }) {
     let active = null, saving = false, paused = [];
     // An ownership change needs two emails approved; it reaches this site only when the final link opens it.
     let pending = null;
+    function restorePending() {
+        const controls = root.querySelector('[data-cloud-account-controls]');
+        const email = controls?.querySelector('[data-cloud-email-editor]')?.dataset.pendingEmail;
+        if (!email) return;
+        pending = { email, controls, finalStep: new URL(window.location.href).searchParams.get('aipkit_account_change') === 'pending' };
+        showOwnershipChange();
+    }
     const find = (selector) => active?.querySelector(selector);
     const clear = () => {
         find('[data-email-error]').hidden = true;
@@ -24,57 +31,87 @@ export function bindAccountEmail(root, { busy, refresh, onEdit = () => {} }) {
     function showOwnershipChange(note = '') {
         const message = pendingMessage();
         if (!message) return null;
-        const check = Object.assign(document.createElement('button'), { type: 'button', className: pending.buttonClass, textContent: __('Check again', 'gpt3-ai-content-generator') });
+        const check = Object.assign(document.createElement('button'), { type: 'button', className: pending.controls.querySelector('[data-action="cancel-email"]')?.className || '', textContent: __('Check again', 'gpt3-ai-content-generator') });
         check.dataset.action = 'check-email-change';
         const actions = document.createElement('span');
         actions.className = 'aipkit_cloud_email_message_actions';
         actions.append(check);
         if (note) actions.append(span(note));
         message.classList.remove('is-done');
+        message.classList.add('is-waiting');
         message.replaceChildren(
             title(__('Waiting for confirmation', 'gpt3-ai-content-generator')),
-            span(pending.notice), ' ',
-            /* translators: %s: the new email address. */
-            span(sprintf(__('Then %s gets an email for final approval. Once it is approved, check again.', 'gpt3-ai-content-generator'), pending.email)),
+            span(pending.finalStep
+                /* translators: %s: new account email. */
+                ? sprintf(__('Check %s for the final approval link.', 'gpt3-ai-content-generator'), pending.email)
+                /* translators: %s: new account email. */
+                : sprintf(__('The current owner has 4 hours to approve by email. Then %s gets the final approval link.', 'gpt3-ai-content-generator'), pending.email)),
             actions
         );
         message.hidden = false;
         return check;
     }
-    async function checkOwnershipChange(button) {
+    async function checkOwnershipChange(button, automatic = false) {
+        if (!pending || active || !button || button.disabled) return;
         let outcome = '';
         await busy(button, async () => {
             try { await refresh(); outcome = 'checked'; }
             catch (_) { outcome = 'failed'; }
         });
-        if (!pending || !outcome) return;
+        if (!pending || !outcome || active) return;
         const message = pendingMessage();
+        if (!message) { pending = null; return; }
         const current = pending.controls.querySelector('[data-cloud-email]')?.textContent.trim().toLowerCase();
-        if (outcome === 'checked' && message && current === pending.email.toLowerCase()) {
+        if (outcome === 'checked' && current === pending.email.toLowerCase()) {
+            pending.controls.querySelector('[data-cloud-email-editor]').dataset.pendingEmail = '';
+            message.classList.remove('is-waiting');
+            const reconnect = pending.controls.querySelector('[data-cloud-account-change]');
+            pending = null;
+            if (reconnect && !reconnect.hidden && reconnect.textContent) {
+                message.hidden = true;
+                return;
+            }
             message.classList.add('is-done');
             message.replaceChildren(
                 title(__('Email changed', 'gpt3-ai-content-generator')),
                 /* translators: %s: the new email address. */
-                span(sprintf(__('This site’s account now uses %s.', 'gpt3-ai-content-generator'), pending.email))
+                span(sprintf(__('This site’s account now uses %s.', 'gpt3-ai-content-generator'), current))
             );
             message.hidden = false;
-            pending = null;
             return;
         }
-        showOwnershipChange(outcome === 'failed'
+        if (outcome === 'checked') {
+            // An older tab may outlive the reminder or another request may have replaced it.
+            const latest = pending.controls.querySelector('[data-cloud-email-editor]')?.dataset.pendingEmail;
+            if (!latest) {
+                pending = null;
+                message.classList.remove('is-waiting');
+                message.replaceChildren();
+                message.hidden = true;
+                return;
+            }
+            if (latest !== pending.email) {
+                pending.email = latest;
+                pending.finalStep = false;
+                showOwnershipChange();
+                return;
+            }
+            if (automatic) return;
+        }
+        const check = showOwnershipChange(outcome === 'failed'
             ? __('Could not check right now. Try again in a moment.', 'gpt3-ai-content-generator')
-            : __('Not changed yet. Approve both emails, then check again.', 'gpt3-ai-content-generator'))?.focus();
+            : __('Not changed yet. Approve both emails, then check again.', 'gpt3-ai-content-generator'));
+        if (!automatic) check?.focus();
     }
     function updateOwnership() {
         if (!active) return;
         const form = find('[data-cloud-email-editor]');
         const input = find('[data-field="account_email"]');
         const email = input.value.trim();
-        const changed = input.checkValidity() && email !== find('[data-cloud-email]').textContent.trim();
+        const changed = input.checkValidity() && email.toLowerCase() !== find('[data-cloud-email]').textContent.trim().toLowerCase();
         const ownership = find('[data-email-ownership]');
         ownership.hidden = !changed;
         form.querySelectorAll('[data-current-email]').forEach(label => { label.textContent = find('[data-cloud-email]').textContent.trim(); });
-        form.querySelectorAll('[data-new-email]').forEach(label => { label.textContent = changed ? email : ''; });
         const selected = form.querySelector('[name="email_ownership"]:checked')?.value;
         find('[data-email-transfer]').hidden = !changed || selected !== 'both';
     }
@@ -91,8 +128,9 @@ export function bindAccountEmail(root, { busy, refresh, onEdit = () => {} }) {
         active = null;
         onEdit(false);
         // Opening the editor hid a change still waiting for approval; bring it back.
-        if (pending) showOwnershipChange();
-        prior.querySelector('[data-action="edit-email"]')?.focus();
+        if (pending) showOwnershipChange()?.focus();
+        else if (root.dataset.cloudPending === 'true') root.querySelector('[data-action="inbox-change"]')?.focus();
+        else prior.querySelector('[data-action="edit-email"]')?.focus();
     }
     async function save(button) {
         if (!active || saving) return;
@@ -100,7 +138,7 @@ export function bindAccountEmail(root, { busy, refresh, onEdit = () => {} }) {
         const input = find('[data-field="account_email"]');
         if (form.hidden || !form.dataset.emailAction || !input.reportValidity()) return;
         const email = input.value.trim();
-        if (email === find('[data-cloud-email]').textContent) { cancel(); return; }
+        if (email.toLowerCase() === find('[data-cloud-email]').textContent.trim().toLowerCase()) { cancel(); return; }
         const owner = form.querySelector('[name="email_ownership"]:checked')?.value;
         const assets = form.querySelector('[name="email_transfer"]:checked')?.value;
         if (!['both', 'current', 'new'].includes(owner) || (owner === 'both' && !['all', 'plugin'].includes(assets))) {
@@ -109,11 +147,24 @@ export function bindAccountEmail(root, { busy, refresh, onEdit = () => {} }) {
             return;
         }
         const transferType = owner === 'current' ? 'transfer_to_client' : owner === 'both' && assets === 'all' ? 'merge' : 'transfer';
-        let accepted = false, ownershipNotice = '';
+        let accepted = false, requested = false;
+        const requestOwnership = async () => {
+            const body = new FormData();
+            for (const [key, value] of Object.entries({ action: 'aipkit_cloud_email_ownership', security: form.dataset.ownershipSecurity, email_address: email, transfer_type: transferType })) body.append(key, value);
+            const response = await fetch(form.action, { method: 'POST', credentials: 'same-origin', body });
+            const receipt = await readUpdateResponse(response);
+            if (receipt?.data?.code === 'stale_account') throw new Error(__('Account details changed or expired. Reload this page before trying again.', 'gpt3-ai-content-generator'));
+            if (!receipt?.success || receipt?.data?.status !== 'confirmation_requested') throw new Error(__('Could not confirm whether the ownership email was sent. Check your inbox before trying again.', 'gpt3-ai-content-generator'));
+            requested = true;
+        };
         saving = true;
         await busy(button, async () => {
             clear();
             try {
+                // The SDK updates the entire account for unused addresses, ignoring transfer_type.
+                // Only an explicit account-wide choice may take that path.
+                if (!form.dataset.ownershipSecurity) throw new Error(__('Reload this page before changing the account.', 'gpt3-ai-content-generator'));
+                if (transferType !== 'merge') return await requestOwnership();
                 const body = new FormData();
                 for (const [key, value] of Object.entries({ action: form.dataset.emailAction, security: form.dataset.emailSecurity, module_id: form.dataset.emailModule, email_address: email, transfer_type: transferType })) body.append(key, value);
                 const response = await fetch(form.action, { method: 'POST', credentials: 'same-origin', body });
@@ -130,13 +181,7 @@ export function bindAccountEmail(root, { busy, refresh, onEdit = () => {} }) {
                             && target.searchParams.get('candidate_email') === email
                             && target.searchParams.get('transfer_type') === transferType
                             && target.searchParams.has('_wpnonce') && !target.username && !target.password) {
-                            const ownershipBody = new FormData();
-                            for (const [key, value] of Object.entries({ action: 'aipkit_cloud_email_ownership', security: target.searchParams.get('_wpnonce'), email_address: email, transfer_type: transferType })) ownershipBody.append(key, value);
-                            const confirmation = await fetch(form.action, { method: 'POST', credentials: 'same-origin', body: ownershipBody });
-                            const receipt = await readUpdateResponse(confirmation);
-                            if (!receipt?.success || receipt?.data?.status !== 'confirmation_requested') throw new Error(__('Could not confirm whether the ownership email was sent. Check your inbox before trying again.', 'gpt3-ai-content-generator'));
-                            ownershipNotice = __('Check your current email to confirm this account change.', 'gpt3-ai-content-generator');
-                            return;
+                            return await requestOwnership();
                         }
                     }
                     throw new Error(typeof error?.message === 'string' ? error.message : __('Could not update your email. Please try again.', 'gpt3-ai-content-generator'));
@@ -159,21 +204,22 @@ export function bindAccountEmail(root, { busy, refresh, onEdit = () => {} }) {
             }
         });
         saving = false;
-        if (ownershipNotice) {
-            // Closing the editor shows it, titled apart from the explanations read before saving: nothing has changed yet.
-            pending = { email, notice: ownershipNotice, controls: active, buttonClass: find('[data-action="cancel-email"]')?.className || '' };
+        if (requested) {
+            pending = { email, controls: active };
+            form.dataset.pendingEmail = email;
             cancel();
             return;
         }
         if (accepted) {
             pending = null;
+            form.dataset.pendingEmail = '';
             cancel();
-            root.querySelector('[data-cloud-account-controls] [data-action="edit-email"]')?.focus();
         }
     }
     function resendEmail(resend, status, resendUrl) {
         return busy(resend, async () => {
             status.hidden = false;
+            status.dataset.tone = 'warn';
             status.textContent = __('Sending verification email…', 'gpt3-ai-content-generator');
             try {
                 const url = new URL(resendUrl, window.location.href);
@@ -185,8 +231,10 @@ export function bindAccountEmail(root, { busy, refresh, onEdit = () => {} }) {
                 const email = root.querySelector('[data-cloud-email]').textContent.trim();
                 const notice = [...page.querySelectorAll('.fs-notice.success')].find(element => email && element.textContent.includes(email));
                 if (!notice) throw new Error('unconfirmed');
+                status.dataset.tone = 'ok';
                 status.textContent = notice.querySelector('.fs-notice-body')?.textContent.trim() || __('Verification email requested. Check your inbox.', 'gpt3-ai-content-generator');
             } catch (_) {
+                status.dataset.tone = 'bad';
                 status.textContent = __('Could not confirm the email request. Please try again shortly.', 'gpt3-ai-content-generator');
             }
         });
@@ -249,5 +297,9 @@ export function bindAccountEmail(root, { busy, refresh, onEdit = () => {} }) {
     root.addEventListener('keydown', event => {
         if (active && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); cancel(); }
     });
-    return { cancel, resendEmail, isEditing: () => !!active };
+    restorePending();
+    return {
+        cancel, resendEmail, isEditing: () => !!active, isPending: () => !!pending,
+        checkPending: () => checkOwnershipChange(root.querySelector('[data-action="check-email-change"]'), true),
+    };
 }

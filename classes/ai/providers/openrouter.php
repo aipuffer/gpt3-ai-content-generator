@@ -1550,7 +1550,7 @@ function get_models_logic(OpenRouterProviderStrategy $strategyInstance, array $a
 
     if ($status_code !== 200) {
         $error_msg = $strategyInstance->parse_error_response($body, $status_code);
-        return new WP_Error('api_error_openrouter_models_logic', sprintf('OpenRouter API Error (HTTP %d): %s', $status_code, esc_html($error_msg)));
+        return new WP_Error('api_error_openrouter_models_logic', sprintf('OpenRouter API Error (HTTP %d): %s', $status_code, esc_html($error_msg)), ['status' => $status_code]);
     }
 
     // decode_json is public in BaseProviderStrategy

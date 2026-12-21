@@ -4,6 +4,7 @@
 namespace WPAICG\Dashboard\Ajax;
 
 use WPAICG\AIPKit_Providers;
+use WPAICG\Admin\Onboarding;
 use WPAICG\AIPKit_Role_Manager;
 use WPAICG\Core\AIPKit_Models_API;
 use WPAICG\Core\Models\AIPKit_Model_Catalog;
@@ -27,7 +28,7 @@ class ModelsAjaxHandler extends BaseDashboardAjaxHandler
     private $connection_candidate = null;
     private $connection_fields = [];
 
-    /** Render the same provider definitions used by Settings, without exposing keys. */
+    /** Render provider settings, verify a saved key or validate a replacement before saving it. */
     public function ajax_provider_connection()
     {
         $permission = $this->check_module_access_permissions('settings');
@@ -56,6 +57,21 @@ class ModelsAjaxHandler extends BaseDashboardAjaxHandler
         }
         // phpcs:ignore WordPress.Security.NonceVerification.Missing -- check_module_access_permissions() verifies the nonce above.
         $provider = isset($_POST['provider']) ? sanitize_text_field(wp_unslash($_POST['provider'])) : '';
+        if ($operation === 'check_saved') {
+            // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Settings access and nonce checked above. Reject even a blank replacement.
+            if (!isset(Onboarding::KEY_PROVIDERS[$provider]) || isset($_POST['api_key'])) {
+                wp_send_json_error(['message' => __('Invalid provider selection.', 'gpt3-ai-content-generator')], 400);
+                return;
+            }
+            $saved = AIPKit_Providers::get_provider_data($provider);
+            if (trim((string) ($saved['api_key'] ?? '')) === '') {
+                wp_send_json_error(['code' => 'saved_key_missing', 'message' => __('The saved key is no longer available. Paste an API key to continue.', 'gpt3-ai-content-generator')], 409);
+                return;
+            }
+            $this->connection_candidate = $saved;
+            $this->ajax_sync_models();
+            return;
+        }
         $allowed = ['OpenAI', 'Google', 'Claude', 'OpenRouter', 'Azure', 'DeepSeek', 'xAI'];
         if (\WPAICG\aipkit_dashboard::is_pro_plan()) { $allowed[] = 'Ollama'; }
         if ($operation !== 'connect' || !in_array($provider, $allowed, true)) {
@@ -296,6 +312,9 @@ class ModelsAjaxHandler extends BaseDashboardAjaxHandler
             $provider_data_key = 'Chroma';
         }
 
+        // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Nonce verified above. Only limits the response to setup.
+        $from_setup = sanitize_key(wp_unslash($_POST['source'] ?? '')) === 'onboarding' && isset(Onboarding::KEY_PROVIDERS[$provider]);
+        $onboarding_key = $this->connection_candidate !== null && (!$this->connection_fields || $from_setup);
         $provData = $this->connection_candidate ?? AIPKit_Providers::get_provider_data($provider_data_key);
 
         // Remap Azure 'endpoint' to 'azure_endpoint' for consistency with AI_Caller and strategy expectations.
@@ -406,6 +425,13 @@ class ModelsAjaxHandler extends BaseDashboardAjaxHandler
             }
             $error_data = $result->get_error_data();
             $status_code = isset($error_data['status']) ? (int)$error_data['status'] : 500;
+            // Never forward provider text to the setup form. Errors can quote the submitted key.
+            if ($onboarding_key) {
+                $code = [401 => 'key_rejected', 403 => 'key_forbidden', 429 => 'key_rate_limit'][$status_code] ?? 'key_check_failed';
+                if (!empty($error_data['invalid_key'])) { $code = 'key_rejected'; }
+                wp_send_json_error(['code' => $code], $status_code);
+                return;
+            }
             wp_send_json_error(['message' => $result->get_error_message()], $status_code);
             return;
         }
@@ -695,7 +721,7 @@ class ModelsAjaxHandler extends BaseDashboardAjaxHandler
             return;
         }
 
-        if ($this->connection_candidate !== null) {
+        if ($this->connection_fields) {
             AIPKit_Providers::save_provider_data($provider_data_key, $this->connection_fields);
             $saved_connection = AIPKit_Providers::get_provider_data($provider_data_key);
             foreach ($this->connection_fields as $field => $value) {
@@ -735,6 +761,12 @@ class ModelsAjaxHandler extends BaseDashboardAjaxHandler
         }
 
         AIPKit_Providers::clear_model_caches();
+
+        if ($onboarding_key) {
+            $model = Onboarding::key_model($provider);
+            wp_send_json_success(is_wp_error($model) ? ['modelUnavailable' => $model->get_error_code()] : null);
+            return;
+        }
 
         if ($primary_catalog_key !== '' && $provider !== 'OpenAIVectorStores') {
             $normalized_response_models = $primary_catalog_key === 'OpenRouter'

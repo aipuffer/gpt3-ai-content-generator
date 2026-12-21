@@ -338,6 +338,7 @@ export function bindCloudConnection(root) {
     root.addEventListener('input', event => {
         if (!event.target.matches('[name="cloud_email"]')) return;
         const form = event.target.closest('form');
+        if (form.elements.cloud_marketing) form.elements.cloud_marketing.checked = false;
         const check = form.querySelector('[value="check_email"]');
         if (check) check.hidden = true;
         const connect = form.querySelector('[name="cloud_action"][value="connect"]');

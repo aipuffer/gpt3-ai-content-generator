@@ -15,7 +15,9 @@ final class Settings
         $table = Schema::table('grants');
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Current authorization evidence; allowlisted table and prepared identity/user values.
         $rows = $wpdb->get_results($wpdb->prepare("SELECT grant_id, client_hint, access_level, state, created_at FROM $table WHERE instance_id = %s AND wp_user_id = %d AND (state IN ('active','paused') OR (state = 'pending' AND created_at > %d)) ORDER BY created_at DESC LIMIT 20", Identity::registration()['instance_id'] ?? '', get_current_user_id(), time() - 600), ARRAY_A);
-        return array_map(static function (array $row): array {
+        $setup = get_transient(Store::setup_key(Identity::registration()['instance_id'] ?? '', get_current_user_id()));
+        return array_map(static function (array $row) use ($setup): array {
+            $row['setup'] = in_array($row['grant_id'], $setup['ids'] ?? [], true);
             $row['expires_at'] = $row['state'] === 'pending' ? (int) $row['created_at'] + 600 : 0;
             unset($row['created_at']);
             $row['connect_url'] = $row['state'] === 'pending' ? (string) get_transient('aipkit_mcp_connect_' . $row['grant_id']) : '';
@@ -49,7 +51,7 @@ final class Settings
             }
             if ($local) {
                 /* translators: %s: the configured website hostname. */
-                return sprintf(__('This website uses %s, a local or private address that ChatGPT and Claude cannot reach from the internet.', 'gpt3-ai-content-generator'), $host ?: __('an invalid address', 'gpt3-ai-content-generator'));
+                return sprintf(__('This website uses %s, a local or private address that assistants cannot reach from the internet.', 'gpt3-ai-content-generator'), $host ?: __('an invalid address', 'gpt3-ai-content-generator'));
             }
             if (strtolower((string) ($parts['scheme'] ?? '')) !== 'https' || isset($parts['user']) || isset($parts['pass'])) {
                 return __('Website management needs a public HTTPS address. This website is not configured with a supported public HTTPS address.', 'gpt3-ai-content-generator');
@@ -66,7 +68,7 @@ final class Settings
         ?><div class="aipkit_cloud_notice aipkit_cloud_notice--warning" role="status">
             <p><strong><?php esc_html_e('A public HTTPS address is required', 'gpt3-ai-content-generator'); ?></strong></p>
             <?php // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Documentation hyperlink only; no scripts or assets are fetched from this address. ?>
-            <p><?php esc_html_e('Use a public HTTPS site or a tunnel to connect ChatGPT and Claude.', 'gpt3-ai-content-generator'); ?> <a href="https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/" target="_blank" rel="noopener noreferrer"><?php esc_html_e('Setup guide', 'gpt3-ai-content-generator'); ?></a></p>
+            <p><?php esc_html_e('Use a public HTTPS site or a tunnel to connect an assistant.', 'gpt3-ai-content-generator'); ?> <a href="https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/" target="_blank" rel="noopener noreferrer"><?php esc_html_e('Setup guide', 'gpt3-ai-content-generator'); ?></a></p>
         </div><?php
     }
 
@@ -88,17 +90,43 @@ final class Settings
         return self::connection_issue() !== '' || in_array(self::saved_check()['status'] ?? '', ['failed', 'incomplete'], true);
     }
 
+    /** The dashboard and callback can run on workers with separate object caches. The shared nonce
+     * table holds only a one-time marker. "!" cannot start a signed executor request nonce. */
+    private static function probe_marker(string $challenge): string
+    {
+        return '!' . substr(Store::b64url_encode(hex2bin($challenge)), 0, 21);
+    }
+
+    private static function probe_secret(string $challenge): string
+    {
+        return hash_hmac('sha256', 'aipkit-mcp-readiness:' . get_current_blog_id() . ':' . $challenge, wp_salt('auth'));
+    }
+
+    private static function begin_probe(): array
+    {
+        $challenge = bin2hex(random_bytes(16));
+        $secret = self::probe_secret($challenge);
+        if (!Journal::nonce(self::probe_marker($challenge), 180)) { throw new \RuntimeException('probe_not_saved'); }
+        return [$challenge, $secret];
+    }
+
+    private static function consume_probe(string $challenge): bool
+    {
+        global $wpdb;
+        $table = Schema::table('nonces');
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Atomic, single-use check on the allowlisted per-site table.
+        return $wpdb->query($wpdb->prepare("DELETE FROM $table WHERE nonce = %s AND expires_at > %d", self::probe_marker($challenge), time())) === 1;
+    }
+
     /** Only a fresh owner-created challenge can read this content-free executor response. */
     public static function readiness_response($challenge, callable $header): array
     {
         $failure = ['status' => 403, 'signature' => '', 'body' => ['error' => ['code' => 'invalid_probe']]];
         if (!is_string($challenge) || !preg_match('/^[a-f0-9]{32}$/D', $challenge)) { return $failure; }
-        $secret = get_transient('aipkit_mcp_probe_' . $challenge);
-        if (!is_string($secret) || strlen($secret) !== 64) { return $failure; }
+        $secret = self::probe_secret($challenge);
         $expected = Store::b64url_encode(hash_hmac('sha256', 'request:' . $challenge, $secret, true));
         $signature = $header('X-AIPKit-Agent-Signature');
-        if (!is_string($signature) || !hash_equals($expected, $signature)) { return $failure; }
-        delete_transient('aipkit_mcp_probe_' . $challenge);
+        if (!is_string($signature) || !hash_equals($expected, $signature) || !self::consume_probe($challenge)) { return $failure; }
         return ['status' => 200, 'signature' => '', 'body' => ['proof' => Store::b64url_encode(hash_hmac('sha256', 'response:' . $challenge, $secret, true))]];
     }
 
@@ -108,6 +136,7 @@ final class Settings
         $rows = [];
         $add = static function ($name, $status, $detail) use (&$rows) { $rows[] = compact('name', 'status', 'detail'); };
         $issue = self::connection_issue();
+        if ($issue !== '') { $guidance = __('Use a public HTTPS address for your website, then check again.', 'gpt3-ai-content-generator'); }
         $add(__('Website address', 'gpt3-ai-content-generator'), $issue === '' ? 'passed' : 'failed', $issue === '' ? __('Public HTTPS address configured; reachability is checked separately.', 'gpt3-ai-content-generator') : $issue);
         $crypto = function_exists('sodium_crypto_sign_detached') && function_exists('sodium_crypto_sign_verify_detached');
         $add(__('Request signing', 'gpt3-ai-content-generator'), $crypto ? 'passed' : 'failed', $crypto ? __('PHP Sodium is available.', 'gpt3-ai-content-generator') : __('Ask your host to enable PHP Sodium.', 'gpt3-ai-content-generator'));
@@ -123,17 +152,14 @@ final class Settings
         $cloud_unavailable = !empty($cloud['connected']) && ($cloud['status'] ?? '') === 'unavailable';
         $add(__('Cloud account', 'gpt3-ai-content-generator'), $cloud_ready ? 'passed' : 'not_checked', $cloud_ready ? __('Connected and email verified.', 'gpt3-ai-content-generator') : ($cloud_unavailable ? Connection::verification_message('identity_check_unavailable') : __('Connect Cloud and verify your email, then check again.', 'gpt3-ai-content-generator')));
         if ($issue === '' && $crypto && $db && $can_edit && $cloud_ready) {
-            $challenge = bin2hex(random_bytes(16));
-            $secret = bin2hex(random_bytes(32));
-            $transient = 'aipkit_mcp_probe_' . $challenge;
-            set_transient($transient, $secret, 180);
             try {
-                if (get_transient($transient) !== $secret) { throw new \RuntimeException('probe_not_saved'); }
+                [$challenge, $secret] = self::begin_probe();
                 $reply = BridgeClient::readiness(['site_url' => home_url(), 'challenge' => $challenge, 'secret' => $secret,
                     'endpoints' => [rest_url('aipkit/v1/mcp/execute'), home_url('/') . '?rest_route=/aipkit/v1/mcp/execute', admin_url('admin-ajax.php?action=aipkit_mcp_execute')]]);
                 if (is_wp_error($reply)) {
                     $add(__('Bridge connection', 'gpt3-ai-content-generator'), 'not_checked', __('The connection check could not finish. The server may be busy or temporarily unreachable. Try again.', 'gpt3-ai-content-generator'));
                 } elseif (!is_array($reply) || !is_bool($reply['ok'] ?? null) || !is_array($reply['results'] ?? null) || !$reply['results'] || count($reply['results']) > 3) {
+                    $guidance = __('AI Puffer couldn’t complete the website check. Try again in a moment.', 'gpt3-ai-content-generator');
                     $add(__('Bridge connection', 'gpt3-ai-content-generator'), 'failed', __('The bridge did not return a usable connection report.', 'gpt3-ai-content-generator'));
                 } else {
                     $add(__('Bridge connection', 'gpt3-ai-content-generator'), 'passed', __('The authenticated bridge request succeeded.', 'gpt3-ai-content-generator'));
@@ -149,89 +175,66 @@ final class Settings
                         if (isset($result['http']) && is_int($result['http'])) { $detail .= ' HTTP ' . $result['http'] . '.'; }
                         $add($route, $ok ? 'passed' : 'unavailable', $detail);
                     }
+                    if (!$temporary && (!$reply['ok'] || !$passed)) {
+                        $guidance = __('We couldn’t verify access to your website. Ask your host to check whether a firewall or security plugin is blocking AI Puffer.', 'gpt3-ai-content-generator');
+                    }
                     $add(__('Remote WordPress access', 'gpt3-ai-content-generator'), $reply['ok'] && $passed ? 'passed' : ($temporary ? 'not_checked' : 'failed'), $reply['ok'] && $passed ? __('At least one executor route accepts the signed connection challenge.', 'gpt3-ai-content-generator') : ($temporary ? __('The connection check could not finish. The server may be busy or temporarily unreachable. Try again.', 'gpt3-ai-content-generator') : __('The website did not return a verified callback. Review the route results and check again.', 'gpt3-ai-content-generator')));
                 }
             } catch (\Throwable $error) {
                 $add(__('Bridge connection', 'gpt3-ai-content-generator'), 'not_checked', __('The connection check could not finish. Try again.', 'gpt3-ai-content-generator'));
-            } finally { delete_transient($transient); }
+            } finally { if (isset($challenge)) { self::consume_probe($challenge); } }
         } else {
             $add(__('Remote WordPress access', 'gpt3-ai-content-generator'), 'not_checked', __('Finish the checks above to test access from the bridge.', 'gpt3-ai-content-generator'));
         }
         if ($fingerprint !== self::check_fingerprint()) {
+            unset($guidance);
             $add(__('Cloud account', 'gpt3-ai-content-generator'), 'failed', __('The account or website address changed during this check. Check again.', 'gpt3-ai-content-generator'));
         }
         $statuses = array_column($rows, 'status');
         $report = ['fingerprint' => self::check_fingerprint(), 'checked' => time(), 'status' => in_array('failed', $statuses, true) ? 'failed' : (in_array('not_checked', $statuses, true) ? 'incomplete' : 'passed'), 'rows' => $rows];
         update_option('aipkit_mcp_readiness_' . get_current_user_id(), $report, false);
+        // Keep onboarding guidance separate from the full report saved for Settings.
+        if (isset($guidance)) { $report['guidance'] = $guidance; }
         return $report;
     }
 
-    public static function render_connection_check(bool $onboarding = false): void
+    public static function render_connection_check(): void
     {
         $report = self::saved_check();
-        if ($onboarding) { self::render_setup_check($report); return; }
         $labels = ['passed' => __('Passed', 'gpt3-ai-content-generator'), 'failed' => __('Needs attention', 'gpt3-ai-content-generator'), 'not_checked' => __('Not checked', 'gpt3-ai-content-generator'), 'unavailable' => __('Unavailable', 'gpt3-ai-content-generator')];
         ?><div data-connection-report data-status="<?php echo esc_attr($report['status'] ?? 'not_checked'); ?>">
             <?php if ($report) : ?><p role="status"><strong><?php echo esc_html($report['status'] === 'passed' ? __('Connection check passed', 'gpt3-ai-content-generator') : ($report['status'] === 'failed' ? __('Connection needs attention', 'gpt3-ai-content-generator') : __('Connection check incomplete', 'gpt3-ai-content-generator'))); ?></strong> · <?php echo esc_html(gmdate('Y-m-d H:i', $report['checked']) . ' UTC'); ?></p><?php endif; ?>
-            <button type="button" class="<?php echo $onboarding ? 'aipkit-setup__link' : 'button-link'; ?>" data-action="check-connection" data-mcp-action="diagnostics"><?php echo esc_html(self::connection_blocked() ? __('Check again', 'gpt3-ai-content-generator') : __('Check connection', 'gpt3-ai-content-generator')); ?></button>
+            <button type="button" class="button-link" data-action="check-connection" data-mcp-action="diagnostics"><?php echo esc_html(self::connection_blocked() ? __('Check again', 'gpt3-ai-content-generator') : __('Check connection', 'gpt3-ai-content-generator')); ?></button>
             <?php // A check that needs attention shows its details right away; a passed one keeps them folded. ?>
             <?php if ($report) : ?><details <?php echo $report['status'] === 'passed' ? '' : 'open'; ?>><summary><?php esc_html_e('Technical details', 'gpt3-ai-content-generator'); ?></summary><ul><?php foreach ($report['rows'] as $row) : ?><li data-status="<?php echo esc_attr(isset($labels[$row['status'] ?? '']) ? $row['status'] : 'not_checked'); ?>"><strong><?php echo esc_html($row['name'] . ': ' . ($labels[$row['status']] ?? $labels['not_checked'])); ?></strong><br><?php echo esc_html($row['detail']); ?></li><?php endforeach; ?></ul></details><?php endif; ?>
         </div><?php
     }
 
-    /**
-     * Setup's version: one card with the problem, its fix, Check again and the guide; every check folds into one-line
-     * rows under Technical details. Keeps data-connection-report and the check-connection action for onboarding.js.
-     */
-    private static function render_setup_check(array $report): void
+    /** Only a blocked setup needs an explanation and an optional report. */
+    private static function setup_check_problem(array $report): array
     {
-        $issue = self::connection_issue();
-        $rows = is_array($report['rows'] ?? null) ? $report['rows'] : [];
-        $failed = array_values(array_filter($rows, static function ($row) { return ($row['status'] ?? '') === 'failed'; }));
+        $rows = $report['rows'];
+        $message = __('The connection check could not finish. Try again.', 'gpt3-ai-content-generator');
+        foreach ($rows as $row) {
+            if ($row['status'] === ($report['status'] === 'failed' ? 'failed' : 'not_checked')) {
+                $message = $row['detail'];
+                break;
+            }
+        }
         $labels = ['passed' => __('Passed', 'gpt3-ai-content-generator'), 'failed' => __('Needs attention', 'gpt3-ai-content-generator'), 'not_checked' => __('Not checked', 'gpt3-ai-content-generator'), 'unavailable' => __('Unavailable', 'gpt3-ai-content-generator')];
         $icons = ['passed' => '✓', 'failed' => '!'];
-        $check = static function (string $label): void {
-            ?><button type="button" class="aipkit-setup__btn aipkit-setup__btn--ghost" data-action="check-connection" data-mcp-action="diagnostics"><?php echo esc_html($label); ?></button><?php
-        };
-        // Keep the details focused on the individual checks, with recheck after the list.
-        $details = static function (bool $include_recheck = false) use ($rows, $labels, $icons): void {
-            if (!$rows) { return; }
-            ?>
-                    <details class="aipkit-setup__details">
-                        <summary><?php esc_html_e('Technical details', 'gpt3-ai-content-generator'); ?></summary>
-                        <ul class="aipkit-setup__sentences">
-                            <?php foreach ($rows as $row) : $status = isset($labels[$row['status'] ?? '']) ? $row['status'] : 'not_checked'; ?>
-                                <li data-status="<?php echo esc_attr($status); ?>"><span class="aipkit-setup__checks-icon" aria-hidden="true"><?php echo esc_html($icons[$status] ?? '–'); ?></span><span><strong><?php echo esc_html((string) $row['name']); ?>:</strong> <?php echo esc_html((string) $row['detail']); ?><span class="screen-reader-text"> (<?php echo esc_html($labels[$status]); ?>)</span></span></li>
-                            <?php endforeach; ?>
-                        </ul>
-                        <?php if ($include_recheck) : ?>
-                            <button type="button" class="aipkit-setup__link aipkit-setup__details-recheck" data-action="check-connection" data-mcp-action="diagnostics"><?php esc_html_e('Check again', 'gpt3-ai-content-generator'); ?></button>
-                        <?php endif; ?>
-                    </details>
-            <?php
-        };
-        $passed = $issue === '' && !$failed && ($report['status'] ?? '') === 'passed';
-        ?><div data-connection-report data-check-state="<?php echo $passed ? 'passed' : 'attention'; ?>"><?php
-        if ($issue !== '' || $failed) : ?>
-            <div class="aipkit-setup__problem" role="status">
-                <p class="aipkit-setup__problem-title"><span class="aipkit-setup__problem-icon" aria-hidden="true">!</span><?php esc_html_e('This site can’t be connected yet', 'gpt3-ai-content-generator'); ?></p>
-                <p class="aipkit-setup__muted"><?php echo esc_html($issue !== '' ? $issue . ' ' . __('Use a public https:// address, for example a tunnel or a staging copy.', 'gpt3-ai-content-generator') : (string) $failed[0]['detail']); ?></p>
-                <div class="aipkit-setup__row">
-                    <?php $check(__('Check again', 'gpt3-ai-content-generator')); ?>
-                    <?php // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Documentation hyperlink only; no scripts or assets are fetched from this address. ?>
-                    <a class="aipkit-setup__link" href="https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/" target="_blank" rel="noopener noreferrer"><?php esc_html_e('Setup guide', 'gpt3-ai-content-generator'); ?></a>
-                </div>
-                <?php $details(); ?>
-            </div>
-        <?php elseif (($report['status'] ?? '') === 'passed') : ?>
-            <?php // Keep successful diagnostics folded away while preserving an explicit recheck. ?>
-            <?php $details(true); ?>
-        <?php else : ?>
-            <?php if ($report) : ?><p class="aipkit-setup__muted" role="status"><?php esc_html_e('Connection check incomplete. The server may be busy or temporarily unreachable. Try again.', 'gpt3-ai-content-generator'); ?></p><?php endif; ?>
-            <?php $check($report ? __('Check again', 'gpt3-ai-content-generator') : __('Check connection', 'gpt3-ai-content-generator')); ?>
-            <?php $details(); ?>
-        <?php endif; ?>
-        </div><?php
+        ob_start();
+        if ($rows) : ?>
+            <details class="aipkit-setup__details">
+                <summary><?php esc_html_e('Technical details', 'gpt3-ai-content-generator'); ?></summary>
+                <ul class="aipkit-setup__sentences">
+                    <?php foreach ($rows as $row) : $status = isset($labels[$row['status']]) ? $row['status'] : 'not_checked'; ?>
+                        <li data-status="<?php echo esc_attr($status); ?>"><span class="aipkit-setup__checks-icon" aria-hidden="true"><?php echo esc_html($icons[$status] ?? '–'); ?></span><span><strong><?php echo esc_html($row['name']); ?>:</strong> <?php echo esc_html($row['detail']); ?><span class="screen-reader-text"> (<?php echo esc_html($labels[$status]); ?>)</span></span></li>
+                    <?php endforeach; ?>
+                </ul>
+            </details>
+        <?php endif;
+        return ['message' => $report['guidance'] ?? $message, 'diagnosticHtml' => ob_get_clean()];
     }
 
     /** Shared disclosure beside the explicit Connect action on Settings and setup. */
@@ -245,36 +248,45 @@ final class Settings
         ); ?></p><?php
     }
 
+    /** Named assistants launch directly. Other apps use the hosted guide in the same browser. */
+    public static function assistant_url(string $url, string $client): string
+    {
+        return $client === 'other' ? add_query_arg('surface', 'apps', $url) : add_query_arg('launch', '1', $url);
+    }
+
     /**
-     * Setup steps for one assistant, shared by the website sheet and first-run setup. Each value to paste sits in the
-     * step that uses it, step 1 holds the Open button, and edge cases fold into Having trouble?. Both assistants lead with their
-     * directories; manual details remain available without bypassing Bridge authorization. Settings passes the waiting
-     * setup ($handoff: url, expires) for the Open links and the time left; setup sets its links in onboarding.js.
+     * Share escaped labels and copyable values. Onboarding uses a single in-place step,
+     * while the Settings sheet also handles returning users and existing links.
      */
     public static function render_assistant_instructions(string $class = 'aipkit_settings_provider_option_help', string $client = 'chatgpt', bool $onboarding = false, array $handoff = []): void
     {
-        $url = Store::config()['mcp_url'] ?? 'https://mcp.aipuffer.org/mcp';
-        $link = !empty($handoff['url']) ? add_query_arg('launch', '1', (string) $handoff['url']) : '';
-        $expires = (int) ($handoff['expires'] ?? 0);
-        $expired = !$onboarding && (!$link || $expires <= time());
-        $minutes = max(0, (int) ceil(($expires - time()) / 60));
         // A UI name in the assistant, in bold: "+ Add", "Connect".
         $say = static function (string $format, string ...$names): void {
             echo vsprintf(esc_html($format), array_map(static function (string $name): string { return '<b>' . esc_html($name) . '</b>'; }, $names)); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Format and names are escaped above.
         };
+        if ($onboarding) {
+            include dirname(__DIR__, 2) . '/admin/views/onboarding/assistant.php';
+            return;
+        }
+        $url = Store::config()['mcp_url'] ?? 'https://mcp.aipuffer.org/mcp';
         // One value to copy explicitly: name, server address or test prompt.
         $field = static function (string $label, string $value, bool $plain = false): void { ?>
             <div class="aipkit_mcp_field">
                 <?php if ($label !== '') : ?><span><?php echo esc_html($label); ?></span><?php endif; ?>
                 <code<?php echo $plain ? ' class="is-plain"' : ''; ?>><?php echo esc_html($value); ?></code>
-                <button type="button" class="aipkit_mcp_copy" data-action="copy-assistant-setup" data-mcp-copy="<?php echo esc_attr($value); ?>"><?php esc_html_e('Copy', 'gpt3-ai-content-generator'); ?></button>
+                <button type="button" class="aipkit_mcp_copy" data-mcp-copy="<?php echo esc_attr($value); ?>"><?php esc_html_e('Copy', 'gpt3-ai-content-generator'); ?></button>
             </div>
         <?php };
         $name_and_address = static function () use ($field, $url): void { ?>
             <div class="aipkit_mcp_fields"><?php $field(__('Name', 'gpt3-ai-content-generator'), 'AI Puffer', true); $field(__('Server URL', 'gpt3-ai-content-generator'), $url); ?></div>
         <?php };
-        $open = static function (string $label, string $class = 'aipkit_mcp_open') use ($link, $onboarding): void { ?>
-            <a class="<?php echo esc_attr($class . ($class === 'aipkit_mcp_open' ? ($onboarding ? ' aipkit-setup__btn' : ' aipkit_btn aipkit_btn-primary') : '')); ?>" data-mcp-connect-link data-assistant-link<?php echo $link ? ' href="' . esc_url($link) . '"' : ''; ?> target="_blank" rel="noopener noreferrer"><?php echo esc_html($label); ?> <span aria-hidden="true">↗</span></a>
+        $gemini_availability = __('Google currently requires you to be 18 or older, in the US and using a personal account with Gemini History on. Set up in English on the web, then use Gemini on web or mobile.', 'gpt3-ai-content-generator');
+        $link = !empty($handoff['url']) ? self::assistant_url((string) $handoff['url'], $client) : '';
+        $expires = (int) ($handoff['expires'] ?? 0);
+        $expired = !$link || $expires <= time();
+        $minutes = max(0, (int) ceil(($expires - time()) / 60));
+        $open = static function (string $label) use ($link): void { ?>
+            <a class="aipkit_btn aipkit_btn-primary" data-mcp-connect-link<?php echo $link ? ' href="' . esc_url($link) . '"' : ''; ?> target="_blank" rel="noopener noreferrer"><?php echo esc_html($label); ?> <span aria-hidden="true">↗</span></a>
         <?php };
         // Restart uses the original setup's permissions, never a new form's default safety level.
         $restart = static function (string $hint) use ($handoff, $expired): void { ?>
@@ -288,15 +300,14 @@ final class Settings
             </div>
         <?php };
         // Step 1 keeps its Open button beside the action to take in the assistant.
-        $first = static function (string $hint, string $label, string $what, string ...$names) use ($open, $say, $onboarding, $restart, $expired): void { ?>
+        $first = static function (string $hint, string $label, string $what, string ...$names) use ($open, $say, $restart, $expired): void { ?>
             <li class="aipkit_mcp_step_open">
                 <div data-mcp-live <?php echo $expired ? 'hidden' : ''; ?>><?php $open($label); ?><p><?php $say($what, ...$names); ?></p></div>
-                <?php if (!$onboarding) { $restart($hint); } ?>
+                <?php $restart($hint); ?>
             </li>
         <?php };
         // Settings ends with a quiet Try it; first-run setup has its own step for the first request.
-        $try = static function () use ($onboarding, $field): void {
-            if ($onboarding) { return; }
+        $try = static function () use ($field): void {
             $prompt = sprintf(
                 /* translators: %s: WordPress website address. */
                 __('Use AI Puffer to show the website name and address for %s. Do not change anything.', 'gpt3-ai-content-generator'), untrailingslashit(home_url())); ?>
@@ -310,8 +321,7 @@ final class Settings
             </details>
         <?php };
         $expired_help = [__('Link expired?', 'gpt3-ai-content-generator'), __('Setup links last 10 minutes. Start again to get a new one.', 'gpt3-ai-content-generator')];
-        $head = static function (string $hint, string $title, string $sub) use ($onboarding, $minutes, $expired): void {
-            if ($onboarding) { return; } ?>
+        $head = static function (string $hint, string $title, string $sub) use ($minutes, $expired): void { ?>
             <div class="aipkit_mcp_setup_head">
                 <span class="aipkit_mcp_tile aipkit_mcp_tile--<?php echo esc_attr($hint); ?>" aria-hidden="true"></span>
                 <span class="aipkit_mcp_setup_title"><strong><?php echo esc_html($title); ?></strong><span><?php echo esc_html($sub); ?></span></span>
@@ -365,40 +375,25 @@ final class Settings
                     ]); ?>
                 </div>
             </div>
-            <?php
-            // Other apps: one tab per app, so only the steps for the app in hand show. Radios keep it working without script.
-            $apps = ['cursor' => 'Cursor', 'claude-code' => 'Claude Code', 'any' => __('Any MCP app', 'gpt3-ai-content-generator')];
-            $group = wp_unique_id($onboarding ? 'aipkit_mcp_app_setup_' : 'aipkit_mcp_app_settings_');
-            ?>
-            <div class="aipkit_mcp_setup_card" data-mcp-instructions="other" <?php echo !in_array($client, ['chatgpt', 'claude'], true) ? '' : 'hidden'; ?>>
-                <?php $head('other', __('Set up another MCP app', 'gpt3-ai-content-generator'), __('Works with any app that supports remote MCP and OAuth', 'gpt3-ai-content-generator')); ?>
-                <div class="aipkit_mcp_apps" role="radiogroup" aria-label="<?php esc_attr_e('Your app', 'gpt3-ai-content-generator'); ?>">
-                    <?php foreach ($apps as $app => $app_name) : ?>
-                        <label><input type="radio" name="<?php echo esc_attr($group); ?>" value="<?php echo esc_attr($app); ?>" <?php checked($app, 'cursor'); ?>><span><?php echo esc_html($app_name); ?></span></label>
-                    <?php endforeach; ?>
-                </div>
-                <ol class="aipkit_mcp_steps" data-mcp-app="cursor">
-                    <li><p><?php $say(/* translators: %s: Customize and MCPs menu path. */ __('In Cursor, open %s and add a custom remote server.', 'gpt3-ai-content-generator'), __('Customize → MCPs', 'gpt3-ai-content-generator')); ?></p><div class="aipkit_mcp_fields"><?php $field(__('Server URL', 'gpt3-ai-content-generator'), $url); ?></div></li>
-                    <li><p><?php $say(/* translators: 1: Authenticate button label, 2: Allow button label. */ __('Select %1$s, then %2$s in the browser.', 'gpt3-ai-content-generator'), __('Authenticate', 'gpt3-ai-content-generator'), __('Allow', 'gpt3-ai-content-generator')); ?></p></li>
+            <div class="aipkit_mcp_setup_card" data-mcp-instructions="gemini" <?php echo $client === 'gemini' ? '' : 'hidden'; ?>>
+                <?php $head('gemini', __('Set up Gemini', 'gpt3-ai-content-generator'), __('Custom connected app', 'gpt3-ai-content-generator')); ?>
+                <ol class="aipkit_mcp_steps">
+                    <?php $first('gemini', __('Open Gemini', 'gpt3-ai-content-generator'), /* translators: %s: Next button. */ __('Check the server address and choose %s.', 'gpt3-ai-content-generator'), __('Next', 'gpt3-ai-content-generator')); ?>
+                    <li><p><?php $say(/* translators: 1: Allow button, 2: Connect button. */ __('Review Google’s sharing notice. Choose %1$s in AI Puffer, then %2$s in Gemini to save the app.', 'gpt3-ai-content-generator'), __('Allow', 'gpt3-ai-content-generator'), __('Connect', 'gpt3-ai-content-generator')); ?></p></li>
                     <?php $try(); ?>
                 </ol>
-                <ol class="aipkit_mcp_steps" data-mcp-app="claude-code">
-                    <li><p><?php esc_html_e('Run in your terminal:', 'gpt3-ai-content-generator'); ?></p><div class="aipkit_mcp_fields"><?php $field('', 'claude mcp add --scope user --transport http ai-puffer ' . $url); $field('', 'claude mcp login ai-puffer'); ?></div></li>
-                    <li><p><?php $say(/* translators: %s: Allow button label. */ __('Choose %s in the browser.', 'gpt3-ai-content-generator'), __('Allow', 'gpt3-ai-content-generator')); ?></p></li>
-                    <?php $try(); ?>
-                </ol>
-                <ol class="aipkit_mcp_steps" data-mcp-app="any">
-                    <li><p><?php esc_html_e('Add a remote MCP server with OAuth sign-in.', 'gpt3-ai-content-generator'); ?></p><?php $name_and_address(); ?></li>
-                    <li><p><?php $say(/* translators: %s: Allow button label. */ __('Choose %s when AI Puffer asks.', 'gpt3-ai-content-generator'), __('Allow', 'gpt3-ai-content-generator')); ?></p></li>
-                    <?php $try(); ?>
-                </ol>
+                <details class="aipkit_mcp_manual">
+                    <summary><?php esc_html_e('Need help?', 'gpt3-ai-content-generator'); ?></summary>
+                    <p><?php echo esc_html($gemini_availability); ?></p>
+                    <p><?php esc_html_e('If the address is missing, open Connected Apps in Gemini and add this custom app.', 'gpt3-ai-content-generator'); ?></p>
+                    <div class="aipkit_mcp_fields"><?php $field(__('MCP server URL', 'gpt3-ai-content-generator'), $url); ?></div>
+                </details>
+            </div>
+            <div class="aipkit_mcp_setup_card" data-mcp-instructions="other" <?php echo isset(Registry::WEB_ASSISTANTS[$client]) ? 'hidden' : ''; ?>>
+                <?php $head('other', __('More apps', 'gpt3-ai-content-generator'), __('Return here after approval.', 'gpt3-ai-content-generator')); ?>
                 <div class="aipkit_mcp_setup_foot">
-                    <div data-mcp-live <?php echo $expired ? 'hidden' : ''; ?>><?php $open(__('Open assistant setup', 'gpt3-ai-content-generator'), 'aipkit_mcp_foot_link'); ?></div>
-                    <?php if (!$onboarding) { $restart('other'); } ?>
-                    <?php $trouble([
-                        [__('No OAuth option?', 'gpt3-ai-content-generator'), __('AI Puffer needs an app that supports remote MCP servers with OAuth sign-in.', 'gpt3-ai-content-generator')],
-                        $expired_help,
-                    ]); ?>
+                    <div data-mcp-live <?php echo $expired ? 'hidden' : ''; ?>><?php $open(__('Continue setup', 'gpt3-ai-content-generator')); ?></div>
+                    <?php $restart('other'); ?>
                 </div>
             </div>
         </div><?php
@@ -408,6 +403,51 @@ final class Settings
     private static function usage_key(): string
     {
         return 'aipkit_mcp_usage_' . substr(hash('sha256', serialize([Identity::registration(), Store::config()['site_id'] ?? '', Store::site_token()])), 0, 32);
+    }
+
+    /** Opening Website checks existing permissions only. Missing clients never prove revocation. */
+    public static function refresh_access(): bool
+    {
+        if (!Connection::allowed() || !Identity::active()) { return false; }
+        $key = self::usage_key();
+        $instance = Identity::registration()['instance_id'] ?? '';
+        if ($instance === '') { return false; }
+        $reply = BridgeClient::site_status(5);
+        if (!is_array($reply) || !Identity::active() || self::usage_key() !== $key) { return false; }
+        $revoked = $reply['revoked_grant_ids'] ?? null;
+        $clients = $reply['clients'] ?? null;
+        if (!is_array($revoked) || !is_array($clients) || count($revoked) > 500
+            || array_values($revoked) !== $revoked || array_values($clients) !== $clients) { return false; }
+        $live = [];
+        foreach ($clients as $client) {
+            $id = $client['grant_id'] ?? null;
+            if (!is_string($id) || !preg_match('/^gr_[a-zA-Z0-9_-]{1,61}$/D', $id)) { return false; }
+            $live[$id] = true;
+        }
+        foreach ($revoked as $id) {
+            if (!is_string($id) || !preg_match('/^gr_[a-zA-Z0-9_-]{1,61}$/D', $id) || isset($live[$id])) { return false; }
+        }
+        if (!$revoked) { return false; }
+
+        global $wpdb;
+        $table = Schema::table('grants');
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Only IDs from the registered installation. Schema allowlists the table.
+        $local = $wpdb->get_col($wpdb->prepare("SELECT grant_id FROM $table WHERE instance_id = %s AND state IN ('active','paused') ORDER BY created_at DESC, grant_id DESC LIMIT 50", $instance));
+        $changed = false;
+        $checks = 2;
+        foreach ($local as $id) {
+            if (isset($live[$id])) { continue; }
+            if (!in_array($id, $revoked, true)) {
+                // The bridge returns only its latest 500 revocations. Bound extra requests per visit.
+                if (count($revoked) < 500 || $checks === 0) { continue; }
+                --$checks;
+                $confirmed = BridgeClient::confirms_revocation($id);
+                if (!Identity::active() || self::usage_key() !== $key) { return false; }
+                if (!$confirmed) { continue; }
+            }
+            if (Store::confirm_revocation($instance, $id)) { $changed = true; }
+        }
+        return $changed;
     }
 
     public static function usage_data(bool $refresh = false): ?array
@@ -560,11 +600,15 @@ final class Settings
                 // that comes first (Cloud, verify email). ?>
                 <p class="aipkit_usage_card_value aipkit_usage_card_value--offer"><?php echo esc_html(number_format_i18n(2000)); ?><span class="aipkit_usage_card_unit"><?php esc_html_e('free a month', 'gpt3-ai-content-generator'); ?></span></p>
                 <div class="aipkit_usage_stack is-empty" aria-hidden="true"></div>
-                <p class="aipkit_usage_card_meta"><?php esc_html_e('Ask ChatGPT or Claude to write drafts, update products or design pages.', 'gpt3-ai-content-generator'); ?></p>
+                <p class="aipkit_usage_card_meta"><?php esc_html_e('Ask ChatGPT, Claude or Gemini to write drafts, update products or design pages.', 'gpt3-ai-content-generator'); ?></p>
                 <p role="status" aria-live="polite" data-website-usage-status></p>
                 <div class="aipkit_usage_card_foot">
-                    <button type="button" class="aipkit_usage_card_action is-primary" data-aipkit-cloud-open="website" data-aipkit-website-start="chatgpt" aria-haspopup="dialog"><?php esc_html_e('Connect ChatGPT', 'gpt3-ai-content-generator'); ?></button>
-                    <button type="button" class="aipkit_usage_card_action is-primary" data-aipkit-cloud-open="website" data-aipkit-website-start="claude" aria-haspopup="dialog"><?php esc_html_e('Connect Claude', 'gpt3-ai-content-generator'); ?></button>
+                    <?php foreach (Registry::WEB_ASSISTANTS as $hint => $name) : ?>
+                        <button type="button" class="aipkit_usage_card_action is-primary" data-aipkit-cloud-open="website" data-aipkit-website-start="<?php echo esc_attr($hint); ?>" aria-haspopup="dialog"><?php
+                            /* translators: %s: assistant name. */
+                            printf(esc_html__('Connect %s', 'gpt3-ai-content-generator'), esc_html($name));
+                        ?></button>
+                    <?php endforeach; ?>
                 </div>
             <?php elseif (!$enabled) : ?>
                 <p role="status" aria-live="polite" data-website-usage-status></p>
@@ -610,10 +654,44 @@ final class Settings
         return $user;
     }
 
-    /** Shared by Settings and directory entry; callers must validate their own WordPress nonce. */
-    public static function create_pair(string $level, string $client, \WP_User $acting_user): array
+    /** Serialize simultaneous first-run requests from independent wp-admin tabs. */
+    private static function setup_pair(string $level, string $client, \WP_User $user): array
     {
-        if (!Connection::allowed() || !in_array($level, Registry::LEVELS, true) || !in_array($client, ['chatgpt', 'claude', 'other'], true)) { throw new \RuntimeException('invalid_input'); }
+        global $wpdb;
+        if ((int) $user->ID !== get_current_user_id()) { throw new \RuntimeException('invalid_input'); }
+        // A fresh install only gets an instance ID during its first registration.
+        $lock = 'aipkit_setup_' . substr(hash('sha256', DB_NAME . ':' . $wpdb->prefix), 0, 40);
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Connection-scoped lock for the read/create sequence.
+        if ((string) $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, 5)', $lock)) !== '1') { throw new \RuntimeException('connection_unavailable'); }
+        try {
+            $key = Store::setup_key(Identity::registration()['instance_id'] ?? '', (int) $user->ID);
+            $previous = get_transient($key);
+            $ids = [];
+            foreach (self::onboarding_connections() as $row) {
+                if (!$row['setup']) { continue; }
+                if ($row['state'] === 'active') { return ['grant_id' => $row['grant_id'], 'client_hint' => $row['client_hint']]; }
+                if ($row['state'] !== 'pending') { continue; }
+                $ids[] = $row['grant_id'];
+                if ($row['client_hint'] === $client && $row['access_level'] === $level && $row['connect_url'] !== '') {
+                    return array_intersect_key($row, array_flip(['grant_id', 'client_hint', 'connect_url']));
+                }
+            }
+            $group = $ids ? $previous['group'] : wp_generate_uuid4();
+            $pair = self::create_pair($level, $client, $user, $group);
+            $ids[] = $pair['grant_id'];
+            $key = Store::setup_key(Identity::registration()['instance_id'], (int) $user->ID);
+            set_transient($key, ['group' => $group, 'ids' => $ids], 600);
+            return $pair;
+        } finally {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Release only the acquired lock.
+            $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $lock));
+        }
+    }
+
+    /** Shared by Settings and directory entry; callers must validate their own WordPress nonce. */
+    public static function create_pair(string $level, string $client, \WP_User $acting_user, string $setup_group = ''): array
+    {
+        if (!Connection::allowed() || !in_array($level, Registry::LEVELS, true) || ($client !== 'other' && !isset(Registry::ASSISTANTS[$client]))) { throw new \RuntimeException('invalid_input'); }
         if (self::connection_issue() !== '') { throw new \RuntimeException('connection_unavailable'); }
         global $wpdb;
         $grants_table = Schema::table('grants');
@@ -628,7 +706,7 @@ final class Settings
         $expect = isset($config['account_id'], $config['site_id']) ? ['account_id' => $config['account_id'], 'site_id' => $config['site_id']] : null;
         $result = BridgeClient::register($expect);
         if (is_wp_error($result)) { throw new \RuntimeException('connection_unavailable'); }
-        $pair = BridgeClient::pair($level, $client, $acting_user);
+        $pair = BridgeClient::pair($level, $client, $acting_user, $setup_group);
         if (is_wp_error($pair)) { throw new \RuntimeException('connection_unavailable'); }
         return $pair;
     }
@@ -659,8 +737,10 @@ final class Settings
         if ($action === 'diagnostics') {
             $report = self::run_connection_check();
             if ($surface === 'onboarding') {
-                ob_start(); self::render_connection_check(true); $html = ob_get_clean();
-                wp_send_json_success(['websiteBlocked' => self::connection_blocked(), 'addressBlocked' => self::connection_issue() !== '', 'diagnosticHtml' => $html, 'ready' => $report['status'] === 'passed', 'rows' => $report['rows']]);
+                $ready = $report['status'] === 'passed';
+                $response = ['websiteBlocked' => self::connection_blocked(), 'addressBlocked' => self::connection_issue() !== '', 'ready' => $ready];
+                if (!$ready) { $response += self::setup_check_problem($report); }
+                wp_send_json_success($response);
             }
             ob_start(); self::render(); $html = ob_get_clean();
             wp_send_json_success(['html' => $html, 'message' => '', 'websiteBlocked' => self::connection_blocked(), 'addressBlocked' => self::connection_issue() !== '']);
@@ -684,7 +764,7 @@ final class Settings
                 $usage = self::usage_data(true);
                 if (Identity::active() && $usage === null) { throw new \RuntimeException('usage_unavailable'); }
                 ob_start(); self::render_usage($usage); $card = ob_get_clean();
-                wp_send_json_success(['enabled' => Identity::active(), 'card' => $card] + ($surface === 'onboarding' ? ['allowanceOffer' => \WPAICG\Admin\Onboarding::allowance_offer()] : []));
+                wp_send_json_success(['enabled' => Identity::active(), 'card' => $card]);
             }
             $message = '';
             $pair = null;
@@ -692,10 +772,10 @@ final class Settings
                 // One click uses the default safety level; the level can be chosen here or changed later per assistant.
                 $level = isset($_POST['access_level']) && is_string($_POST['access_level']) && $_POST['access_level'] !== '' ? sanitize_text_field(wp_unslash($_POST['access_level'])) : Registry::DEFAULT_LEVEL;
                 $client = isset($_POST['client']) && is_string($_POST['client']) ? sanitize_text_field(wp_unslash($_POST['client'])) : '';
-                if (!in_array($client, ['chatgpt', 'claude', 'other'], true) || !in_array($level, Registry::LEVELS, true)) { throw new \RuntimeException('invalid_input'); }
+                if (($client !== 'other' && !isset(Registry::ASSISTANTS[$client])) || !in_array($level, Registry::LEVELS, true)) { throw new \RuntimeException('invalid_input'); }
                 if (isset($_POST['act_as']) && !is_string($_POST['act_as']) && !is_int($_POST['act_as'])) { throw new \RuntimeException('invalid_input'); }
                 $acting_user = self::acting_user(isset($_POST['act_as']) ? absint(wp_unslash($_POST['act_as'])) : 0);
-                $pair = self::create_pair($level, $client, $acting_user);
+                $pair = $surface === 'onboarding' ? self::setup_pair($level, $client, $acting_user) : self::create_pair($level, $client, $acting_user);
                 $message = __('Finish connecting in your assistant, then return here. Your connection updates automatically; select Check if needed.', 'gpt3-ai-content-generator');
             } elseif ($action === 'level') {
                 $id = isset($_POST['grant_id']) && is_string($_POST['grant_id']) ? sanitize_text_field(wp_unslash($_POST['grant_id'])) : '';
@@ -767,10 +847,11 @@ final class Settings
                             /* translators: %s: safety level, such as "Read only". */
                             : sprintf(__('The bridge still hasn’t confirmed the %s safety level; this website keeps the safer level.', 'gpt3-ai-content-generator'), Registry::level_label($level_sync['level'])));
                     } }
-            } elseif ($action !== 'view') { throw new \RuntimeException('invalid_input'); }
+            } elseif ($action === 'view') {
+                if ($surface === 'website') { self::refresh_access(); }
+            } else { throw new \RuntimeException('invalid_input'); }
             if ($surface === 'onboarding') {
-                if (in_array($action, ['connect', 'recheck'], true) && Identity::active()) { self::usage_data(true); }
-                wp_send_json_success(['assistants' => self::onboarding_connections(), 'message' => $message, 'pair' => $pair, 'allowanceOffer' => \WPAICG\Admin\Onboarding::allowance_offer()]);
+                wp_send_json_success(['assistants' => self::onboarding_connections(), 'message' => $message, 'pair' => $pair]);
             }
             ob_start(); self::render(); $html = ob_get_clean();
             wp_send_json_success(['html' => $html, 'message' => $message, 'pair' => $pair]);

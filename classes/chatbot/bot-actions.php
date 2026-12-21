@@ -728,10 +728,15 @@ class ChatbotAjaxHandler extends BaseAjaxHandler
             return;
         }
 
-        // phpcs:ignore WordPress.Security.NonceVerification.Missing,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Nonce is checked in check_module_access_permissions(); AIPKit_Prompt_Sanitizer preserves literal HTML while sanitizing prompt text.
-        $instructions = isset($_POST['instructions']) ? AIPKit_Prompt_Sanitizer::sanitize(wp_unslash($_POST['instructions'])) : '';
-
-        update_post_meta($bot_id, '_aipkit_instructions', $instructions);
+        // Only an explicitly submitted empty string clears the saved instructions.
+        // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Nonce checked by get_validated_chatbot_id_from_request().
+        if (!isset($_POST['instructions']) || !is_string($_POST['instructions'])) {
+            wp_send_json_error(['message' => __('Invalid parameters.', 'gpt3-ai-content-generator')], 400);
+            return;
+        }
+        // phpcs:ignore WordPress.Security.NonceVerification.Missing,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Nonce checked above. The prompt sanitizer preserves literal HTML examples.
+        $instructions = AIPKit_Prompt_Sanitizer::sanitize(wp_unslash($_POST['instructions']));
+        update_post_meta($bot_id, '_aipkit_instructions', wp_slash($instructions));
 
         $this->send_saved_bot_state_success(
             $bot_id,

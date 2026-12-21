@@ -104,7 +104,7 @@ final class OpenAIChatCompletionsAdapter
             !empty($ai_params['reasoning']['effort'])
             && ($ai_params['reasoning']['effort'] !== 'none'
                 || AIPKit_OpenAI_Reasoning::requires_reasoning($model)
-                || AIPKit_OpenAI_Reasoning::is_gpt_6_sol_or_luna($model))
+                || AIPKit_OpenAI_Reasoning::is_gpt_6_optional_reasoning($model))
         ) {
             $payload['reasoning_effort'] = sanitize_key((string) $ai_params['reasoning']['effort']);
         }
@@ -1388,7 +1388,7 @@ function get_models_logic(OpenAIProviderStrategy $strategyInstance, array $api_p
 
     if ($status_code !== 200) {
         $error_msg = $strategyInstance->parse_error_response($body, $status_code); // Call instance method
-        return new WP_Error('api_error_openai_models_logic', sprintf('OpenAI API Error (HTTP %d): %s', $status_code, esc_html($error_msg)));
+        return new WP_Error('api_error_openai_models_logic', sprintf('OpenAI API Error (HTTP %d): %s', $status_code, esc_html($error_msg)), ['status' => $status_code]);
     }
 
     $decoded = $strategyInstance->decode_json_public($body, 'OpenAI Models'); // Call public wrapper on instance

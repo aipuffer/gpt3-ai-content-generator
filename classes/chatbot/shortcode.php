@@ -1923,13 +1923,8 @@ class Shortcode {
         return $this->render_bot($validation_result);
     }
 
-    /**
-     * The chat in its own space, even for a bot that runs as the site's popup. First-run setup
-     * shows the real chatbot this way; the bot's saved settings are unchanged.
-     *
-     * @return string|WP_Error
-     */
-    public function render_inline(int $bot_id) {
+    /** Render the actual launcher and panel for setup without publishing or changing the saved bot. */
+    public function render_setup_widget(int $bot_id) {
         $validation_result = Validator::validate_atts(['id' => $bot_id], self::$rendered_bot_ids);
         if (is_wp_error($validation_result)) {
             return $validation_result;
@@ -1937,7 +1932,7 @@ class Shortcode {
         return $this->render_bot($validation_result, true);
     }
 
-    private function render_bot(int $bot_id, bool $inline = false) {
+    private function render_bot(int $bot_id, bool $setup_widget = false) {
         // 2. Get Bot Data
         $bot_data = DataProvider::get_bot_data($bot_id);
         if (is_wp_error($bot_data)) {
@@ -1945,8 +1940,9 @@ class Shortcode {
         }
         $bot_post = $bot_data['post'];
         $bot_settings = $bot_data['settings'];
-        if ($inline) {
-            $bot_settings['popup_enabled'] = '0';
+        if ($setup_widget) {
+            $bot_settings['popup_enabled'] = '1';
+            $bot_settings['popup_delay'] = 0; // Onboarding controls the preview timing.
         }
 
         // 3. Determine Feature Flags

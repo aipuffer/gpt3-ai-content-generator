@@ -207,12 +207,17 @@ function build_claude_payload_shared(
             : 4096,
     ];
 
+    if (!empty($ai_params['claude_disable_thinking']) && preg_match('/^claude-haiku-5-5(?:-\d{8})?$/D', $model)) {
+        $payload['thinking'] = ['type' => 'disabled'];
+    }
     if ($instructions !== '') {
         $payload['system'] = $instructions;
     }
 
-    // These model families reject custom sampling controls; omit saved values from their requests.
-    $fixed_sampling = preg_match('/^claude-(?:sonnet-5|opus-4-[78])(?:-\d{8})?$/iD', $model) === 1;
+    // Newer models reject custom sampling. New API versions reject even the default values.
+    $api_version = claude_api_version();
+    $fixed_sampling = preg_match('/^claude-(?:(?:sonnet|opus|haiku)-5(?:-5)?|opus-4-[78]|(?:fable|mythos)-5(?:-[12])?)(?:-\d{8})?$/iD', $model) === 1
+        || (preg_match('/^\d{4}-\d{2}-\d{2}$/D', $api_version) && $api_version >= '2026-10-21');
     if (!$fixed_sampling) {
         $temperature = isset($ai_params['temperature']) && is_numeric($ai_params['temperature'])
             ? floatval($ai_params['temperature'])
@@ -547,23 +552,21 @@ function format_chat_payload_logic(
     return build_claude_payload_shared($instructions, $history, $user_message, $ai_params, $model, false);
 }
 
+function claude_api_version(): string {
+    $version = class_exists('\WPAICG\AIPKit_Providers')
+        ? sanitize_text_field((string) (\WPAICG\AIPKit_Providers::get_provider_data('Claude')['api_version'] ?? ''))
+        : '';
+    return $version !== '' ? $version : '2023-06-01';
+}
+
 /**
  * Build Anthropic request headers.
  */
 function get_api_headers_logic(ClaudeProviderStrategy $strategyInstance, string $api_key, string $operation): array {
-    $anthropic_version = '2023-06-01';
-
-    if (class_exists('\WPAICG\AIPKit_Providers')) {
-        $provider_data = \WPAICG\AIPKit_Providers::get_provider_data('Claude');
-        if (!empty($provider_data['api_version'])) {
-            $anthropic_version = sanitize_text_field((string) $provider_data['api_version']);
-        }
-    }
-
     $headers = [
         'Content-Type' => 'application/json',
         'x-api-key' => $api_key,
-        'anthropic-version' => $anthropic_version,
+        'anthropic-version' => claude_api_version(),
     ];
 
     // Note: files beta header is injected conditionally by callers only when
@@ -603,7 +606,8 @@ function get_models_logic(ClaudeProviderStrategy $strategyInstance, array $api_p
         $error_msg = $strategyInstance->parse_error_response($body, $status_code);
         return new WP_Error(
             'api_error_claude_models',
-            sprintf('Claude API Error (HTTP %d): %s', $status_code, esc_html($error_msg))
+            sprintf('Claude API Error (HTTP %d): %s', $status_code, esc_html($error_msg)),
+            ['status' => $status_code]
         );
     }
 

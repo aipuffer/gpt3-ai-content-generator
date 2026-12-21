@@ -119,7 +119,7 @@ final class Verifier {
 				return self::fail( 403, 'site_not_authorized', 'This grant was never connected.' );
 			}
 			$client = isset( $body->client->name ) ? sanitize_text_field( (string) $body->client->name ) : '';
-			Store::bind_pending( $grantid, (string) $body->connection_id, $client );
+			Store::bind_pending( $grantid, (string) $body->connection_id, $client, $body->client->approved_app ?? '', $body->client->setup_group ?? '' );
 			$grant = Store::grant( $grantid );
 			if ( ! $grant || ! hash_equals( (string) $grant['connection_id'], (string) $body->connection_id ) || 'active' !== $grant['state'] ) {
 				return self::fail(403, 'site_not_authorized', 'This grant is bound to a different connection.');

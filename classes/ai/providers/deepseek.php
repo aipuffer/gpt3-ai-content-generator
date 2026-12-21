@@ -107,7 +107,7 @@ class DeepSeekProviderStrategy extends BaseProviderStrategy {
 
         if ($status_code !== 200) {
             $error_msg = $this->parse_error_response($body, $status_code);
-            return new WP_Error('api_error_deepseek_models', sprintf('DeepSeek API Error (HTTP %d): %s', $status_code, $error_msg));
+            return new WP_Error('api_error_deepseek_models', sprintf('DeepSeek API Error (HTTP %d): %s', $status_code, $error_msg), ['status' => $status_code]);
         }
 
         $decoded = $this->decode_json($body, 'DeepSeek Models');

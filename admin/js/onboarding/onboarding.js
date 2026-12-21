@@ -11,7 +11,7 @@ const sprintf = window.wp?.i18n?.sprintf || ((text, ...args) => { let next = 0; 
 
 const config = window.aipkitSetup || {};
 // wp_localize_script serializes top-level booleans as strings.
-['cloudConnected', 'resume', 'cloudConsent', 'websiteLater'].forEach(key => { config[key] = config[key] === true || config[key] === '1'; });
+['cloudConnected', 'resume', 'cloudConsent', 'websiteLater', 'finished', 'finishRetry'].forEach(key => { config[key] = config[key] === true || config[key] === '1'; });
 const root = document.getElementById('aipkit-setup');
 
 async function post(action, fields, keepalive = false, signal) {
@@ -22,10 +22,8 @@ async function post(action, fields, keepalive = false, signal) {
         else body.append(key, value);
     });
     let json = null;
-    let httpStatus = 0;
     try {
         const response = await fetch(config.ajaxUrl, { method: 'POST', credentials: 'same-origin', body, keepalive, signal });
-        httpStatus = response.status || 0;
         json = await response.json();
     } catch (error) {
         throw new Error(__('The request failed. Check your connection and try again.', 'gpt3-ai-content-generator'));
@@ -33,17 +31,20 @@ async function post(action, fields, keepalive = false, signal) {
     reportConnectionDiagnostic(json?.data);
     if (!json || !json.success) {
         const error = json?.data || json?.error;
-        throw Object.assign(new Error(typeof error?.message === 'string' ? error.message : __('Something went wrong. Please try again.', 'gpt3-ai-content-generator')), { data: error, status: httpStatus });
+        throw Object.assign(new Error(typeof error?.message === 'string' ? error.message : __('Something went wrong. Please try again.', 'gpt3-ai-content-generator')), { data: error });
     }
     return json.data || {};
 }
 
 let cloudConnected = config.cloudConnected === true;
-const outcomeOps = new Set(['goals', 'cloud', 'use_key', 'chat_result', 'publish_bot', 'draft', 'template', 'product', 'save_product', 'finish', 'skip']);
+let pendingGoals = null;
+const outcomeOps = new Set(['goals', 'cloud', 'use_key', 'chat_result', 'publish_bot', 'undo_bot', 'template', 'skip']);
 const reportProgress = () => {
     if (cloudConnected) void post('aipkit_onboarding', { _wpnonce: config.nonce, op: 'progress' }, true).catch(() => {});
 };
 const setup = async (op, fields = {}) => {
+    // Show the next step immediately, but keep later writes behind the selected modules.
+    if (pendingGoals && op !== 'goals') await pendingGoals;
     const changingCloud = ['cloud', 'cloud_disconnect'].includes(op);
     const finishChange = changingCloud ? beginCloudConnectionChange() : () => {};
     try {
@@ -61,32 +62,42 @@ if (root) {
     const $$ = (selector) => [...root.querySelectorAll(selector)];
     const field = (name) => $(`[data-field="${name}"]`);
     const errorBox = $('.aipkit-setup__error');
-    const providerKeys = new Map();
+    const preparation = $('.aipkit-setup__preparing');
+    const contentTop = () => parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop);
+    // Only unsaved drafts belong in this tab. The saved key never enters the input.
+    const keyDrafts = new Map();
+    const keyInput = field('api_key');
+    const keyProvider = field('provider');
+    const keyButton = $('[data-action="key"]');
+    const keyMessage = $('[data-key-message]');
     let keyRequest = null;
-    if (field('api_key').value) providerKeys.set(field('provider').value, field('api_key').value);
+    let keyError = '';
+    if (keyInput.value) keyDrafts.set(keyProvider.value, keyInput.value);
 
     const state = {
-        step: 'welcome',
+        step: 'goals',
         goals: Array.isArray(config.goals) ? config.goals : [],
         assistants: Array.isArray(config.assistants) ? config.assistants : [],
         assistant: '',
+        pendingAccess: '',
         power: ['cloud', 'key', 'later'].includes(config.power) ? config.power : 'cloud',
         connection: typeof config.connection === 'string' ? config.connection : '',
         aiChoice: false,
         // Website setup uses Cloud for the account; retain the separate AI provider preference.
         aiPower: ['cloud', 'key', 'later'].includes(config.power) ? config.power : 'cloud',
-        availableCredits: typeof config.availableCredits === 'string' ? config.availableCredits : null,
         keyReady: false,
         busy: false,
         connectionCheck: 'idle',
         // The connection the chatbot should use, and the one it was last loaded with.
-        chatModel: '',
+        chatModel: config.chatModel || '',
         chatWidget: '',
-        product: null,
+        welcome: '',
+        publication: null,
         // Website picked with other tools: Do this later moves on to them (saved, so a reload keeps it); the checklist keeps website open.
         websiteLater: config.websiteLater === true,
         // Assistant links started on this screen.
         linkGrants: [],
+        allowanceOffer: config.allowanceOffer,
         // What setup already produced, for the checklist: tried, published, created.
         results: new Set(Array.isArray(config.results) ? config.results : []),
         saved: new Set(Array.isArray(config.saved) ? config.saved : []),
@@ -94,156 +105,195 @@ if (root) {
     let checkRequest = null;
     let pageGone = false;
     const copyTimers = new Map();
-    const clearSetupCopies = () => {
-        copyTimers.forEach((timer, button) => { clearTimeout(timer); button.textContent = __('Copy', 'gpt3-ai-content-generator'); });
-        copyTimers.clear();
+    const clearSetupCopy = button => {
+        const previous = copyTimers.get(button);
+        if (!previous) return;
+        clearTimeout(previous.timer);
+        button.textContent = previous.label;
+        button.removeAttribute('data-copied');
+        copyTimers.delete(button);
     };
-    const showSetupCopied = (button) => {
-        if (!button || pageGone) return;
-        clearTimeout(copyTimers.get(button));
-        button.textContent = __('Copied', 'gpt3-ai-content-generator');
-        copyTimers.set(button, setTimeout(() => {
-            button.textContent = __('Copy', 'gpt3-ai-content-generator');
-            copyTimers.delete(button);
-        }, 2000));
-    };
+    const clearSetupCopies = () => copyTimers.forEach((_, button) => clearSetupCopy(button));
+    const copySetupText = (button, text) => buttonProgress(button, async () => {
+        showError('');
+        try { await navigator.clipboard.writeText(text); }
+        catch (_) { clearSetupCopy(button); showError(__('Copying failed. Select the text and copy it yourself.', 'gpt3-ai-content-generator')); return; }
+        if (pageGone) return;
+        const previous = copyTimers.get(button);
+        const label = previous?.label || button.textContent;
+        clearTimeout(previous?.timer);
+        button.setAttribute('data-copied', '');
+        button.textContent = '✓ ' + __('Copied', 'gpt3-ai-content-generator');
+        const timer = setTimeout(() => clearSetupCopy(button), 2000);
+        copyTimers.set(button, { timer, label });
+    });
     const verification = { generation: 0, timer: null, requestTimer: null, controller: null, attempt: '', grant: typeof config.websiteReadGrant === 'string' ? config.websiteReadGrant : '', until: 0, status: config.websiteReadGrant ? 'verified' : 'idle' };
-    // A link waiting for Allow: a short automatic check while this screen is visible, and other ways to finish after a minute.
-    const linkWatch = { grant: '', timer: null, slowTimer: null, since: 0, stopped: false, turn: 0, controller: null, generation: 0 };
-    const backTo = { goals: 'welcome', connect: 'goals', 'try-chat': 'connect', 'try-write': 'connect', 'try-auto': 'connect', 'try-forms': 'connect', 'try-products': 'connect' };
-    const firstSteps = { chatbot: 'try-chat', forms: 'try-forms', write: 'try-write' };
-    const writingSteps = ['try-write', 'try-products', 'try-auto'];
+    // A link waiting for Allow: a short automatic check while this screen is visible, then manual checks only.
+    const linkWatch = { grant: '', timer: null, until: 0, manualAt: Infinity, turn: 0, request: null, checked: false, error: '' };
+    const goalOrder = ['website', 'chatbot', 'forms'];
+    const selectedTools = () => goalOrder.slice(1).filter(goal => state.goals.includes(goal));
+    const firstSteps = { chatbot: 'try-chat', forms: 'try-forms' };
 
     function showError(message) {
         errorBox.textContent = message || '';
         errorBox.hidden = !message;
+        // The retry button can be several screens below the alert on a phone.
+        if (message && errorBox.getBoundingClientRect().top < contentTop()) window.scrollTo(0, 0);
     }
 
-    async function busy(button, work) {
+    // Local retries can run while Back remains available. Suppress repeated clicks on the same action.
+    async function buttonProgress(button, work) {
+        if (button.getAttribute('aria-busy') === 'true') return;
+        button.setAttribute('aria-busy', 'true');
+        try { return await work(); }
+        finally { button.removeAttribute('aria-busy'); }
+    }
+
+    async function busy(button, work, onError = showError) {
         if (!button || state.busy) return undefined;
         state.busy = true;
         const pausedChat = state.step === 'try-chat';
         if (pausedChat) pauseChatWidget();
         const pausedChatGeneration = chatLoads;
         // The widget owns its controls, including streaming and consent state.
-        const controls = $$('button, input, select, textarea').filter(control => !control.closest('.aipkit_chat_container')).map((control) => [control, control.disabled]);
+        const controls = $$('button, input, select, textarea').filter(control => !control.closest('[data-chat-widget]')).map((control) => [control, control.disabled]);
         controls.forEach(([control]) => { control.disabled = true; });
-        button.setAttribute('aria-busy', 'true');
         showError('');
         try {
-            return await work();
+            return await buttonProgress(button, work);
         } catch (error) {
-            showError(error.message);
+            onError(error.message, error.data);
             return undefined;
         } finally {
             controls.forEach(([control, disabled]) => { control.disabled = disabled; });
-            button.removeAttribute('aria-busy');
             state.busy = false;
             if (pausedChat && state.step === 'try-chat' && chatLoads === pausedChatGeneration) void loadChatWidget();
             renderGoals();
             renderPower();
-            if ((button.hidden || button.isConnected === false) && state.power === 'cloud' && root.dataset.cloudReady === 'true') {
+            if (state.step === 'try-chat') {
+                renderToolNavigation();
+                if (button.hidden && button.dataset.action === 'publish-bot') toolNextButton().focus({ preventScroll: true });
+                if (button.hidden && button.dataset.action === 'undo-bot') $('[data-action="publish-bot"]').focus({ preventScroll: true });
+            } else if (document.activeElement === document.body && (button.hidden || button.isConnected === false)
+                && state.power === 'cloud' && root.dataset.cloudReady === 'true') {
                 $('[data-action="after-connect"]').focus();
             }
         }
     }
 
-    function go(step) {
-        if (step !== 'connect') { pauseWebsiteVerification(); watchAssistantLink(null); }
+    function beginPreparation(phase) {
+        root.dataset.preparing = phase;
+        preparation.focus({ preventScroll: true });
+        window.scrollTo?.(0, 0);
+    }
+
+    function go(step, { prepareUntil = 0 } = {}) {
+        if (step !== 'connect') { cancelLaunch(); pauseWebsiteVerification(); watchAssistantLink(null); }
         if (step === 'connect' && state.step !== 'connect' && !checkRequest) { state.connectionCheck = 'idle'; }
-        if (state.step === 'try-chat' && step !== 'try-chat') pauseChatWidget();
-        if (step !== 'connect' && keyRequest) { keyRequest = null; renderPower(); }
+        if (state.step === 'try-chat' && step !== 'try-chat') {
+            const record = chatRecord();
+            // Reuse the conversation, but start the next visit at the launcher.
+            if (record?.state.isPopupOpen && !record.config.directVoiceMode) record.instance.closePopup();
+            pauseChatWidget();
+        }
+        if (step === 'try-chat' && state.step !== step) introDone = false;
         if (step !== 'connect') accountEmail.cancel();
+        if (step !== 'connect' || websiteFlow()) cancelKeyCheck();
         state.step = step;
         root.dataset.step = step;
         showError('');
         $$('.aipkit-setup__step').forEach((section) => { section.hidden = section.dataset.step !== step; });
-        renderProgress();
-        root.querySelector('[data-action="skip"]').textContent = step === 'done' ? __('Close', 'gpt3-ai-content-generator') : __('Skip setup', 'gpt3-ai-content-generator');
-        if (step === 'done') renderSummary();
+        if (step === 'goals' && window.location.hash !== '#start') window.history?.replaceState(null, '', '#start');
+        if (step.startsWith('try-')) {
+            window.history?.replaceState(null, '', '#' + step);
+            renderToolNavigation();
+        }
+        if (step === 'done') {
+            window.history?.replaceState(null, '', '#finish');
+            renderSummary(config.finishRetry ? __('Review your choices, then select Go to dashboard to try again.', 'gpt3-ai-content-generator') : '');
+        }
         if (step === 'connect') renderPower();
-        $$('[data-writing-step]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.writingStep === step)));
         if (step === 'try-chat') {
-            $$('[data-connection-label]').forEach((el) => { el.textContent = sprintf(__('Uses %s', 'gpt3-ai-content-generator'), state.connection); });
-            void loadChatWidget();
+            void loadChatWidget({ prepareUntil });
+            // Keep keyboard navigation and returning to a conversation immediate.
+            const reveal = !!stopPreparation && !preparation.matches(':focus-visible');
+            $('.aipkit-setup__chat-step').classList.toggle('is-chat-intro', reveal);
+            // Cached previews and exhausted budgets skip prepareChat. Reveal the heading before focusing it.
+            if (!stopPreparation) delete root.dataset.preparing;
         }
         const heading = $(`.aipkit-setup__step[data-step="${step}"] h1`);
-        if (heading) { heading.setAttribute('tabindex', '-1'); heading.focus({ preventScroll: true }); }
-        root.scrollTop = 0;
+        if (heading) {
+            heading.setAttribute('tabindex', '-1');
+            (stopPreparation ? preparation : heading).focus({ preventScroll: true });
+        }
+        window.scrollTo?.(0, 0);
     }
 
     function renderGoals() {
         $$('[data-goal]').forEach((card) => card.setAttribute('aria-pressed', state.goals.includes(card.dataset.goal) ? 'true' : 'false'));
-        const count = state.goals.length;
-        $('[data-action="save-goals"]').disabled = state.busy || !count;
-        // Your setup: the steps these picks run, in order (website first), and about how long they take.
-        const plan = $('[data-goal-plan]');
-        if (!plan) return;
-        if (!count) { plan.textContent = __('Pick what you need to see your setup.', 'gpt3-ai-content-generator'); return; }
-        const website = state.goals.includes('website');
-        const tool = state.goals.find(goal => goal !== 'website');
-        const steps = [website ? __('Account', 'gpt3-ai-content-generator') : __('Connect AI', 'gpt3-ai-content-generator')];
-        if (website) steps.push(__('Website', 'gpt3-ai-content-generator'));
-        if (tool) steps.push($(`[data-goal="${tool}"]`)?.dataset.moduleName || '');
-        steps.push(__('Done', 'gpt3-ai-content-generator'));
-        const parts = [__('Your setup:', 'gpt3-ai-content-generator')];
-        steps.forEach((label, index) => {
-            if (index) parts.push('→');
-            const name = document.createElement('strong'); name.textContent = label; parts.push(name);
-        });
-        parts.push(sprintf(__('· about %s minutes', 'gpt3-ai-content-generator'), 1 + Number(website) + Number(Boolean(tool))));
-        plan.replaceChildren(...parts);
+        $('[data-action="save-goals"]').disabled = state.busy || !state.goals.length;
     }
 
     const websiteGoal = () => state.goals.includes('website');
     const deferredWebsite = () => websiteGoal() && (root.dataset.websiteAddressBlocked === 'true' || root.dataset.websiteConnectionBlocked === 'true');
-    const otherGoal = () => state.goals.find(goal => goal !== 'website');
+    const otherGoal = () => selectedTools()[0];
     // Website first: a website pick runs its connect steps before any other tool. With other tools picked,
     // Do this later or a site that can't be reached moves on to them; website-only keeps its own blocked screen.
     const websiteFlow = () => websiteGoal() && !state.aiChoice && (!otherGoal() || (!state.websiteLater && !deferredWebsite()));
-    const moduleName = (goal) => $(`[data-goal="${goal}"]`)?.dataset.moduleName || '';
-
-    /** Setup progress: Choose, Account, Website (when picked), the first tool (when picked), Done. */
-    function renderProgress() {
-        const tool = otherGoal();
-        const accountDone = root.dataset.cloud === 'connected' && (websiteGoal() ? root.dataset.websiteReady : root.dataset.cloudReady) === 'true';
-        const shown = { goals: true, account: true, website: websiteGoal(), try: Boolean(tool), done: true };
-        let current = { goals: 'goals', done: 'done' }[state.step] || (state.step.startsWith('try-') ? 'try' : '');
-        if (state.step === 'connect') current = state.aiChoice ? 'try' : (websiteFlow() && root.dataset.websiteReady === 'true') || (websiteGoal() && connectedAssistant()) ? 'website' : 'account';
-        const list = root.querySelector('.aipkit-setup__progress');
-        list.hidden = !current;
-        const items = $$('.aipkit-setup__progress li').filter(item => { item.hidden = !shown[item.dataset.for]; return !item.hidden; });
-        const at = items.findIndex(item => item.dataset.for === current);
-        items.forEach((item, index) => {
-            // A step that was passed but not finished (website set up later) keeps its number instead of a tick.
-            const passed = at >= 0 && index < at;
-            const done = passed && (item.dataset.for !== 'website' || Boolean(connectedAssistant())) && (item.dataset.for !== 'account' || accountDone || state.power !== 'cloud');
-            item.classList.toggle('is-current', index === at);
-            item.classList.toggle('is-done', done);
-            item.querySelector('.aipkit-setup__dot').textContent = done ? '✓' : String(index + 1);
-        });
-        const label = $('.aipkit-setup__progress [data-for="try"] [data-progress-label]');
-        if (label && tool) label.textContent = moduleName(tool);
-        const account = $('.aipkit-setup__progress [data-for="account"] [data-progress-label]');
-        if (account) account.textContent = websiteGoal() ? __('Account', 'gpt3-ai-content-generator') : __('Connect', 'gpt3-ai-content-generator');
+    const toolGoal = () => Object.keys(firstSteps).find(key => firstSteps[key] === state.step);
+    function adjacentTool(offset) {
+        const tools = selectedTools();
+        const index = tools.indexOf(toolGoal());
+        return index < 0 ? undefined : tools[index + offset];
     }
+
+    const toolNextButton = () => $('.aipkit-setup__step[data-step="' + state.step + '"] [data-next-tool]');
+    function renderToolNavigation() {
+        const saved = state.saved.has(toolGoal());
+        const button = toolNextButton();
+        button.textContent = saved ? __('Continue', 'gpt3-ai-content-generator') : button.dataset.nextTool;
+        button.className = saved ? 'aipkit-setup__btn' : 'aipkit-setup__link';
+        if (state.step === 'try-chat') {
+            $('[data-action="publish-bot"]').disabled = state.busy || !state.chatWidget || !state.publication;
+        }
+    }
+
+    // The active row carries the Bridge-confirmed app. Match the attempt by ID,
+    // even if its original button was different. Never accept an older active row
+    // for a newly started connection with the same name.
     const connectedAssistant = () => {
-        const awaiting = state.assistantAwaiting || (state.assistant && state.assistants.find(item => item.state === 'pending' && item.client_hint === state.assistant)?.grant_id);
-        return state.assistants.find(item => item.state === 'active' && (!state.assistant || item.client_hint === state.assistant) && (!awaiting || item.grant_id === awaiting))
-            || state.assistants.find(item => item.state === 'active' && state.linkGrants.includes(item.grant_id));
+        const approved = state.assistants.find(item => item.state === 'active' && (item.setup || state.linkGrants.includes(item.grant_id)));
+        if (approved) return approved;
+        if (state.assistant || state.assistantAwaiting || state.linkGrants.length) return;
+        return state.assistants.find(item => item.state === 'active');
     };
     const websiteReadConfirmed = (assistant = connectedAssistant()) => verification.status === 'verified' && verification.grant === assistant?.grant_id;
+    const firstRequestAction = () => $(websiteReadConfirmed() ? '[data-action="after-connect"]' : '[data-action="copy-website-prompt"]');
 
-    // ChatGPT and Claude get one button that copies the prompt and opens them; other apps copy only.
-    const assistantHomes = { chatgpt: ['ChatGPT', 'https://chatgpt.com/'], claude: ['Claude', 'https://claude.ai/new'] };
-    function renderWebsitePrompt() {
-        const home = assistantHomes[connectedAssistant()?.client_hint];
-        const main = $('[data-action="copy-open-assistant"]');
-        main.dataset.url = home ? home[1] : '';
-        main.textContent = home ? sprintf(__('Copy and open %s', 'gpt3-ai-content-generator'), home[0]) : __('Copy prompt', 'gpt3-ai-content-generator');
-        renderWebsiteVerification();
+    const assistantNames = { chatgpt: 'ChatGPT', claude: 'Claude', gemini: 'Gemini', antigravity: 'Antigravity' };
+    // A desktop plugin link opens the installer, not a conversation. Copy only for desktop clients.
+    const assistantHomes = { chatgpt: ['ChatGPT', 'https://chatgpt.com/'], claude: ['Claude', 'https://claude.ai/new'], gemini: ['Gemini', 'https://gemini.google.com/app'] };
+    function renderWebsiteHint(client) {
+        const hint = $('[data-website-hint]');
+        if (hint.dataset.client === client) return;
+        hint.dataset.client = client;
+        const home = assistantHomes[client];
+        if (!home) {
+            hint.textContent = sprintf(__('In %s, send this prompt.', 'gpt3-ai-content-generator'), assistantNames[client] || __('your assistant', 'gpt3-ai-content-generator'));
+            return;
+        }
+        const link = document.createElement('a');
+        link.textContent = home[0];
+        link.href = home[1];
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        // Insert only the trusted assistant link. Translated instructions stay plain text.
+        const instruction = client === 'gemini'
+            ? __('In %s, select Connect if prompted. In Chat, choose Auto, type @, select AI Puffer and send this prompt.', 'gpt3-ai-content-generator')
+            : __('In %s, select AI Puffer and send this prompt.', 'gpt3-ai-content-generator');
+        const [before, after] = instruction.split(/%(?:1\$)?s/);
+        hint.replaceChildren(before, link, after || '');
     }
-    const readAssistantName = () => assistantHomes[connectedAssistant()?.client_hint]?.[0] || __('your assistant', 'gpt3-ai-content-generator');
 
     const websiteVerificationVisible = () => state.step === 'connect' && websiteFlow() && root.dataset.websiteReady === 'true' && state.connectionCheck === 'passed' && !deferredWebsite() && !!connectedAssistant();
 
@@ -253,44 +303,48 @@ if (root) {
         verification.timer = verification.requestTimer = null;
         verification.controller?.abort(); verification.controller = null;
     }
-    /** Step 3: prompt, one button and one status line; once the read is confirmed it folds to one line. */
-    function renderWebsiteVerification(message = '') {
-        const name = readAssistantName();
-        const verified = websiteReadConfirmed();
-        const messages = {
-            waiting: sprintf(__('Connected to %s. Send the prompt above to confirm a website read.', 'gpt3-ai-content-generator'), name),
-            timeout: sprintf(__('No website read confirmed yet. In %s, select AI Puffer and send the prompt above.', 'gpt3-ai-content-generator'), name),
-            error: __('The website read could not be checked. Try again, and make sure AI Puffer is selected in your assistant.', 'gpt3-ai-content-generator'),
-        };
-        const step = $('[data-website-first-request]');
-        step.dataset.status = verification.status;
-        $('[data-read-num]').textContent = verified ? '✓' : '3';
-        $('[data-read-title]').textContent = verified ? __('Website read confirmed', 'gpt3-ai-content-generator') : __('Try it now', 'gpt3-ai-content-generator');
-        $('[data-website-hint]').textContent = verified
-            ? sprintf(__('%s can use your site. Everything it does shows up in Website activity.', 'gpt3-ai-content-generator'), name.charAt(0).toUpperCase() + name.slice(1))
-            : sprintf(__('In %s, select AI Puffer and send this. Listing sites or balances alone won’t confirm a website read.', 'gpt3-ai-content-generator'), name);
-        $$('[data-read-part]').forEach(part => { part.hidden = verified; });
-        $('[data-website-verification]').textContent = verified ? '' : (message || messages[verification.status] || '');
-        $('[data-website-verification]').dataset.status = verification.status;
-        const retry = $('[data-action="retry-website-verification"]');
-        retry.hidden = !['timeout', 'error'].includes(verification.status);
-        retry.textContent = verification.status === 'timeout' ? __('Check again', 'gpt3-ai-content-generator') : __('Try again', 'gpt3-ai-content-generator');
+    function renderWebsiteVerification(assistant = connectedAssistant(), before = 0) {
+        const step = $('[data-flow-step="connect"]');
+        const prompt = $('[data-website-first-request]');
+        const error = $('[data-website-verification]');
+        const verified = websiteReadConfirmed(assistant);
+        const status = assistant && verification.grant === assistant.grant_id ? verification.status : 'idle';
+        const name = assistantNames[assistant?.client_hint];
+        const title = verified ? sprintf(__('%s can read your website', 'gpt3-ai-content-generator'), name || __('Your assistant', 'gpt3-ai-content-generator'))
+            : !assistant ? __('Connect an assistant', 'gpt3-ai-content-generator')
+            : name ? sprintf(__('%s connected', 'gpt3-ai-content-generator'), name) : __('Assistant connected', 'gpt3-ai-content-generator');
+        const heading = $('[data-flow-connect-title]');
+        const focused = document.activeElement;
+        if (verified && !prompt.hidden && !before) before = step.offsetHeight;
+        if (heading.textContent !== title) heading.textContent = title;
+        prompt.dataset.status = status;
+        prompt.hidden = verified || (!assistant && $('[data-assistant-setup]').hidden);
+        $('[data-website-hint]').hidden = !assistant;
+        if (assistant && !verified) renderWebsiteHint(assistant.client_hint || 'other');
+        error.hidden = status !== 'error';
+        if (verified && focused && prompt.contains(focused)) $('[data-action="after-connect"]').focus({ preventScroll: true });
+        else if (error.hidden && focused && error.contains(focused)) $('[data-action="copy-website-prompt"]').focus({ preventScroll: true });
+        animateAssistantRow(step, before);
     }
     async function checkWebsiteRead(mode = 'check') {
         if (pageGone || !websiteVerificationVisible() || document.visibilityState === 'hidden') return;
         const grant = connectedAssistant()?.grant_id;
-        if (mode === 'check' && verification.grant === grant && ['verified', 'timeout', 'error'].includes(verification.status)) return;
+        if (mode === 'check' && verification.grant === grant && ['verified', 'error'].includes(verification.status)) return;
         pauseWebsiteVerification();
         if (!grant) { verification.status = 'error'; renderWebsiteVerification(); return; }
         if (verification.grant !== grant) { verification.attempt = ''; verification.until = 0; mode = 'start'; }
         if (mode === 'retry') { verification.attempt = ''; verification.until = 0; }
-        if (verification.until && Date.now() >= verification.until) { verification.status = 'timeout'; renderWebsiteVerification(); return; }
+        // On return, check the local receipt once even if timed polling has ended.
         verification.grant = grant;
-        verification.status = 'waiting'; renderWebsiteVerification();
+        verification.status = 'waiting';
+        if (mode !== 'retry') renderWebsiteVerification();
         const generation = verification.generation;
         const controller = new AbortController(); verification.controller = controller;
-        verification.requestTimer = setTimeout(() => controller.abort(), 8000);
         try {
+            // Verification saves its attempt in the same WordPress option as the selection.
+            if (pendingGoals) await pendingGoals;
+            if (generation !== verification.generation) return;
+            verification.requestTimer = setTimeout(() => controller.abort(), 8000);
             const data = await post('aipkit_onboarding', { _wpnonce: config.nonce, op: 'website_verification', mode, grant_id: grant, attempt_id: verification.attempt }, false, controller.signal);
             if (generation !== verification.generation || pageGone || !websiteVerificationVisible()) return;
             if (!['waiting', 'verified', 'timeout'].includes(data.status) || typeof data.attempt_id !== 'string' || !Number.isInteger(data.expires_at)) throw new Error();
@@ -298,10 +352,10 @@ if (root) {
             verification.status = data.status;
             if (data.status === 'waiting' && Date.now() >= verification.until) verification.status = 'timeout';
             renderWebsiteVerification();
-        } catch (error) {
+        } catch (_) {
             if (generation !== verification.generation) return;
             // A transport failure must not keep an unbounded watcher running.
-            verification.status = 'error'; renderWebsiteVerification(error.message || '');
+            verification.status = 'error'; renderWebsiteVerification();
         } finally {
             if (generation === verification.generation) {
                 clearTimeout(verification.requestTimer); verification.requestTimer = null; verification.controller = null;
@@ -312,111 +366,198 @@ if (root) {
         }
     }
 
-    /**
-     * The website step's heading follows where the person is: link an assistant, finish in its tab (a pill shows
-     * that this page is checking), other ways to finish, or connected. Other screens keep the AI connection heading.
-     */
-    function renderConnectHead(website, ready, active, view) {
-        const title = $('[data-connect-title]');
-        const sub = $('[data-connect-sub]');
-        const pill = $('[data-connect-pill]');
-        const name = assistantNames[active?.client_hint || state.assistant] || '';
-        const linking = ready && Boolean(name) && (view === 'waiting' || view === 'notyet') && !active;
-        let head = [__('How should AI Puffer connect to AI?', 'gpt3-ai-content-generator'), sub.dataset.default || ''];
-        if (website && active) {
-            head = [name ? sprintf(__('%s is connected', 'gpt3-ai-content-generator'), name) : __('Your assistant is connected', 'gpt3-ai-content-generator'),
-                sprintf(__('It can now read and update %s. Everything it does shows up in Website activity.', 'gpt3-ai-content-generator'), root.dataset.siteHost || __('your site', 'gpt3-ai-content-generator'))];
-        } else if (linking && state.assistantSlow) {
-            head = [__('Still setting up? Here are the steps', 'gpt3-ai-content-generator'), __('Adding a connector can take a few minutes. Any of these can help.', 'gpt3-ai-content-generator')];
-        } else if (linking) {
-            head = [sprintf(state.assistantOpened ? __('Finish in the %s tab', 'gpt3-ai-content-generator') : __('Set up %s', 'gpt3-ai-content-generator'), name),
-                assistantSetupHint(state.assistant, name)];
-        } else if (website && ready) {
-            head = [__('Let ChatGPT or Claude manage your site', 'gpt3-ai-content-generator'), __('Pick the assistant you already use. It takes about a minute, and every change it makes shows up in Website activity.', 'gpt3-ai-content-generator')];
-        } else if (website) {
-            head = [__('Connect your website', 'gpt3-ai-content-generator'), __('Verify your email, then connect your assistant.', 'gpt3-ai-content-generator')];
+    function renderRoute() {
+        if (state.step !== 'connect' || !websiteFlow()) return;
+        const site = root.dataset.websiteAddressBlocked !== 'true';
+        const siteStep = $('[data-flow-step="site"]');
+        const addressState = site ? 'complete' : 'blocked';
+        if (siteStep.dataset.state !== addressState) {
+            siteStep.dataset.state = addressState;
+            $('[data-site-num]').textContent = site ? '✓' : '!';
+            $('[data-site-title]').textContent = site ? __('Website address', 'gpt3-ai-content-generator') : __('Public HTTPS address needed', 'gpt3-ai-content-generator');
         }
-        title.textContent = head[0];
-        sub.textContent = head[1];
-        pill.textContent = linking ? $('[data-assistant-chip]').textContent : '';
-        pill.hidden = !pill.textContent;
-        $('[data-connect-check]').hidden = !(website && active);
+        const note = $('[data-address-note]');
+        if (note) note.hidden = site || state.connectionCheck === 'failed';
+    }
+
+    function renderConnectHead(website) {
+        $('[data-connect-title]').textContent = website ? __('Connect your assistant', 'gpt3-ai-content-generator')
+            : selectedTools().length === 1 ? $('[data-goal="' + otherGoal() + '"]').dataset.setupTitle : __('Choose how to run your AI tools', 'gpt3-ai-content-generator');
+    }
+
+    function renderKey() {
+        const saved = keyProvider.selectedOptions[0]?.dataset.hasKey === 'true' && !keyInput.value;
+        keyInput.placeholder = saved ? '••••••••••••••••' : __('Paste your key', 'gpt3-ai-content-generator');
+        if (saved) keyInput.setAttribute('aria-description', __('Saved API key. Type to replace it.', 'gpt3-ai-content-generator'));
+        else keyInput.removeAttribute('aria-description');
+        keyButton.disabled = state.busy || (!saved && !keyInput.value.trim());
+        keyButton.classList.toggle('aipkit-setup__btn--ghost', state.keyReady);
+        if (keyRequest) {
+            keyButton.setAttribute('aria-busy', 'true');
+            keyButton.setAttribute('aria-disabled', 'true');
+        } else {
+            keyButton.removeAttribute('aria-busy');
+            keyButton.removeAttribute('aria-disabled');
+        }
+        let status = saved ? __('Saved', 'gpt3-ai-content-generator') : '';
+        if (keyRequest) status = __('Checking…', 'gpt3-ai-content-generator');
+        else if (keyError) status = keyError;
+        else if (state.keyReady) status = '✓ ' + __('Verified', 'gpt3-ai-content-generator');
+        if (status) status = '(' + status + ')';
+        keyMessage.dataset.state = keyError ? 'error' : state.keyReady ? 'verified' : '';
+        if (keyMessage.textContent !== status) keyMessage.textContent = status;
+    }
+
+    function cancelKeyCheck() {
+        if (!keyRequest) return;
+        keyRequest.abort();
+        keyRequest = null;
+        renderKey();
+    }
+
+    function keyIssue(code) {
+        state.keyReady = false;
+        if (code === 'saved_key_missing') keyProvider.selectedOptions[0].dataset.hasKey = 'false';
+        if (code === 'key_rejected' || code === 'saved_key_missing') keyInput.setAttribute('aria-invalid', 'true');
+        switch (code) {
+            case 'saved_key_missing': return __('Paste a new key', 'gpt3-ai-content-generator');
+            case 'key_rejected': return __('Key rejected', 'gpt3-ai-content-generator');
+            case 'key_changed': return __('Key changed. Check again.', 'gpt3-ai-content-generator');
+            case 'key_forbidden': return __('Check key permissions', 'gpt3-ai-content-generator');
+            case 'key_rate_limit': return __('Rate limit. Try later.', 'gpt3-ai-content-generator');
+            case 'no_models': return __('No models. Try another key.', 'gpt3-ai-content-generator');
+            case 'no_default': return __('Select a model in Settings', 'gpt3-ai-content-generator');
+            case 'nonce_failure': return __('Session expired. Reload.', 'gpt3-ai-content-generator');
+            case 'timeout': return __('Timed out. Try again.', 'gpt3-ai-content-generator');
+            default: return __('Check failed. Try again.', 'gpt3-ai-content-generator');
+        }
+    }
+
+    async function checkKey() {
+        if (keyButton.disabled || state.busy || keyRequest) return;
+        const provider = keyProvider.value;
+        const option = keyProvider.selectedOptions[0];
+        const apiKey = keyInput.value.trim();
+        const verify = async () => {
+            const request = new AbortController();
+            keyRequest = request;
+            keyError = '';
+            keyInput.removeAttribute('aria-invalid');
+            state.keyReady = false;
+            showError('');
+            renderPower();
+            const timeout = setTimeout(() => request.abort(), 30000);
+            const current = () => keyRequest === request && keyProvider.value === provider && keyInput.value.trim() === apiKey;
+            try {
+                if (pendingGoals) {
+                    await Promise.race([pendingGoals, new Promise((_, reject) => request.signal.addEventListener('abort', reject, { once: true }))]);
+                }
+                if (!current()) return;
+                const check = apiKey ? { operation: 'connect', api_key: apiKey, source: 'onboarding' } : { operation: 'check_saved' };
+                const result = await post('aipkit_provider_connection', { _ajax_nonce: config.syncNonce, provider, ...check }, false, request.signal);
+                if (!current()) return;
+                if (request.signal.aborted) { keyError = keyIssue('timeout'); return; }
+                option.dataset.hasKey = 'true';
+                keyDrafts.delete(provider);
+                keyInput.value = '';
+                if (result.modelUnavailable) keyError = keyIssue(result.modelUnavailable);
+                else state.keyReady = true;
+            } catch (error) {
+                if (current()) keyError = keyIssue(request.signal.aborted ? 'timeout' : error.data?.code);
+            } finally {
+                clearTimeout(timeout);
+                if (keyRequest === request) {
+                    keyRequest = null;
+                    renderPower();
+                }
+            }
+        };
+        // A replacement is saved on success. Protect that write, but let users leave a saved-key check.
+        if (!apiKey) return verify();
+        const focus = document.activeElement;
+        await busy(keyButton, verify);
+        if (document.activeElement === document.body && (focus === keyInput || focus === keyButton)) {
+            (state.keyReady ? keyButton : keyInput).focus({ preventScroll: true });
+        }
     }
 
     function renderPower() {
         const website = websiteFlow();
         root.dataset.website = String(website);
         if (website) state.power = 'cloud';
-        $$('[data-power-option="key"], [data-power-option="later"], [data-updates-optin]').forEach(el => { el.hidden = website; });
+        $$('[data-power-option="key"], [data-power-option="later"]').forEach(el => { el.hidden = website; });
+        const updates = $('[data-updates-optin]');
+        if (updates) updates.hidden = website || state.updatesSent || $('[data-cloud-marketing]').hidden || root.dataset.cloudPending === 'true';
         const connectionBlocked = deferredWebsite();
         const ready = root.dataset.cloud === 'connected' && root.dataset.websiteReady === 'true';
-        $('[data-onboarding-connection-check]').hidden = !website || !ready || state.connectionCheck === 'checking';
-        if (!ready) $('[data-connection-progress]').hidden = true;
+        const problem = $('[data-onboarding-connection-check]');
+        if (!ready || state.connectionCheck === 'idle') {
+            $('[data-check-message]').textContent = '';
+            $('[data-check-results]').replaceChildren();
+        }
+        problem.hidden = !website || !ready || !$('[data-check-message]').textContent;
         $('[data-ai-options]').hidden = website && ready;
-        $('[data-assistant-setup]').hidden = !website || !ready || connectionBlocked;
         // When the website can't connect, Continue can't work: Do this later becomes the main button instead.
         const later = $('[data-action="website-later"]');
         const laterFirst = website && connectionBlocked;
-        const view = renderAssistant();
+        const { before, focused } = renderAssistant();
         const active = connectedAssistant();
-        const linked = Boolean(active) && websiteVerificationVisible();
-        renderConnectHead(website, ready && !connectionBlocked, linked ? active : null, view);
+        // The server already knows this connection. Keep its rows in place during the
+        // background check. Continue and new reads still require a successful check.
+        const linked = state.step === 'connect' && website && ready && !connectionBlocked && !!active && state.connectionCheck !== 'failed';
+        renderConnectHead(website);
         // Once an assistant is connected, Continue replaces Do this later; the first request stays visible, never required.
         later.hidden = !website || linked;
         later.className = laterFirst ? 'aipkit-setup__btn' : 'aipkit-setup__link';
         root.dataset.power = state.power;
         $$('[data-power-option]').forEach((option) => option.classList.toggle('is-on', option.dataset.powerOption === state.power));
         const next = $('[data-action="after-connect"]');
-        const tool = otherGoal();
-        next.textContent = state.power === 'later' ? __('Continue without AI', 'gpt3-ai-content-generator')
-            : website && tool && !state.websiteReturn ? sprintf(__('Continue to %s', 'gpt3-ai-content-generator'), moduleName(tool)) : __('Continue', 'gpt3-ai-content-generator');
+        const aiReady = state.power === 'cloud'
+            ? root.dataset.cloud === 'connected' && root.dataset.cloudReady === 'true' : state.keyReady;
         // Website setup shows Continue only once an assistant is connected; never as a disabled button.
         next.hidden = laterFirst || (website && !linked);
-        const aiChoice = state.aiChoice && Boolean(tool);
-        $('[data-ai-credit-title]').hidden = !aiChoice;
-        $('[data-ai-credit-balance]').hidden = !aiChoice;
-        ['[data-cloud-offer-label]', '[data-cloud-offer]', '[data-cloud-offer-description]'].forEach(selector => { $(selector).hidden = aiChoice; });
-        $('[data-ai-credit-balance]').textContent = typeof state.availableCredits === 'string'
-            ? sprintf(__('%s AI credits available', 'gpt3-ai-content-generator'), state.availableCredits)
-            : __('Balance unavailable', 'gpt3-ai-content-generator');
+        $('[data-cloud-offer]').hidden = website;
+        const card = state.allowanceOffer;
+        if (card) {
+            const combined = websiteGoal() && card.combinedLabel;
+            $('.aipkit-setup__offer-label').textContent = combined || card.label;
+            $('.aipkit-setup__offer-amount').textContent = combined ? card.combinedAmount : card.amount;
+            $('[data-offer-description]').textContent = card.description;
+        }
         const editingEmail = !$('[data-cloud-email-editor]').hidden;
-        next.disabled = website ? state.busy || state.connectionCheck !== 'passed' || connectionBlocked || !ready || !active : state.busy || (state.power === 'cloud' && editingEmail) || (state.power !== 'later' && !(state.power === 'cloud' ? root.dataset.cloud === 'connected' && root.dataset.cloudReady === 'true' : state.keyReady));
-        $('[data-action="cloud"]').textContent = cloudButtonLabel();
+        // The account editor already provides Cancel. Only the plain signup field needs Back.
+        $('[data-action="inbox-back"]').hidden = editingEmail;
+        next.disabled = website ? state.busy || state.connectionCheck !== 'passed' || connectionBlocked || !ready || !active : state.busy || (state.power === 'cloud' && editingEmail) || (state.power !== 'later' && !aiReady);
+        $('[data-action="cloud"]').textContent = website || root.dataset.cloudPending === 'true'
+            ? __('Send verification link', 'gpt3-ai-content-generator') : __('Connect for free', 'gpt3-ai-content-generator');
         $('[data-action="cloud"]').disabled = state.busy || editingEmail || (!website && !field('consent').checked);
-        $('[data-action="check-email"]').disabled = state.busy || editingEmail || (!field('consent').checked && root.dataset.cloud !== 'connected');
         $('[data-action="retry-cloud"]').disabled = state.busy || editingEmail;
-        // The inbox shows each link twice (card and website row); only one set is visible.
-        ['inbox-confirm', 'inbox-resend', 'inbox-change'].forEach(action => { $$(`[data-action="${action}"]`).forEach(button => { button.disabled = state.busy; }); });
+        ['inbox-confirm', 'inbox-resend', 'inbox-change'].forEach(action => { $(`[data-action="${action}"]`).disabled = state.busy; });
         $('[data-action="disconnect-cloud"]').disabled = state.busy || editingEmail;
-        field('api_key').disabled = state.busy || keyRequest !== null;
-        field('api_key').setAttribute('aria-busy', String(keyRequest !== null));
-        $('[data-action="key"]').disabled = state.busy || keyRequest !== null;
-        // Account and assistant setup; the inline read check appears after connection.
+        renderKey();
+        // The optional prompt is available as soon as the assistant choices appear.
+        $('[data-flow-step="site"]').hidden = !website;
         $('[data-flow-step="connect"]').hidden = !website;
-        $('[data-flow-email-content]').hidden = website && ready;
+        // A private website cannot use a new assistant connection. Keep AI-only signup and existing verifications available.
+        const waitForAddress = website && root.dataset.websiteAddressBlocked === 'true' && root.dataset.cloud !== 'connected' && root.dataset.cloudPending !== 'true';
+        $('[data-flow-email-content]').hidden = (website && ready) || waitForAddress;
         $('[data-flow-email-summary]').hidden = !website || !ready;
         $('[data-flow-email-summary]').textContent = $('[data-cloud-email]').textContent;
-        $('[data-email-num]').textContent = ready ? '✓' : '1';
-        $('[data-flow-step="email"]').dataset.state = ready ? 'complete' : 'current';
+        $('[data-email-num]').textContent = ready ? '✓' : '2';
+        $('[data-flow-step="email"]').dataset.state = ready ? 'complete' : waitForAddress ? 'locked' : 'current';
         $('[data-flow-email-title]').textContent = ready ? __('Account ready', 'gpt3-ai-content-generator')
-            : root.dataset.cloudPending === 'true' ? __('Confirm your email', 'gpt3-ai-content-generator') : __('Create your free account', 'gpt3-ai-content-generator');
-        $('[data-flow-connect-hint]').hidden = !website || (ready && state.connectionCheck !== 'passed');
-        $('[data-flow-connect-hint]').textContent = ready ? __('Your website is ready.', 'gpt3-ai-content-generator') : __('Finish email verification to connect your assistant.', 'gpt3-ai-content-generator');
-        $('[data-flow-step="connect"]').dataset.state = ready ? (state.connectionCheck === 'passed' ? 'complete' : 'current') : 'locked';
-        ['chatgpt', 'claude', 'other'].forEach(client => {
-            $(`[data-assistant="${client}"]`).disabled = state.busy || state.connectionCheck !== 'passed' || !ready || connectionBlocked;
+            : root.dataset.cloudPending === 'true' ? __('Confirm your email', 'gpt3-ai-content-generator') : __('Verify your email', 'gpt3-ai-content-generator');
+        $('[data-flow-step="connect"]').dataset.state = !ready ? 'locked' : linked ? 'complete' : 'current';
+        $('[data-connect-num]').textContent = linked ? '✓' : '3';
+        $('[data-assistant-setup]').hidden = !website || !ready || connectionBlocked || linked;
+        assistantChoices.forEach(client => {
+            const pick = $(`[data-assistant="${client}"]`);
+            pick.disabled = state.busy || !ready || connectionBlocked;
         });
-        const showFirstRequest = websiteVerificationVisible();
-        $('[data-website-first-request]').hidden = !showFirstRequest;
-        // Step 2 folds to one line ("ChatGPT connected") once the assistant is connected, like "Account ready".
-        const connectStep = $('[data-flow-step="connect"]');
-        connectStep.dataset.connected = String(showFirstRequest);
-        $('[data-connect-num]').textContent = showFirstRequest ? '✓' : '2';
-        $('[data-flow-connect-title]').textContent = showFirstRequest
-            ? (assistantNames[active.client_hint] ? sprintf(__('%s connected', 'gpt3-ai-content-generator'), assistantNames[active.client_hint]) : __('Assistant connected', 'gpt3-ai-content-generator'))
-            : __('Connect an assistant', 'gpt3-ai-content-generator');
-        if (showFirstRequest) {
-            renderWebsitePrompt();
+        renderRoute();
+        renderWebsiteVerification(linked ? active : null, before);
+        if (linked) {
+            if (focused) firstRequestAction().focus({ preventScroll: true });
             if (verification.grant !== active.grant_id || verification.status === 'idle') {
                 void checkWebsiteRead('start');
             } else if (verification.status === 'waiting' && !verification.controller && !verification.timer) {
@@ -427,65 +568,18 @@ if (root) {
         }
         // Check once after verification. Returning focus never repeats this request.
         if (state.step === 'connect' && website && ready && !state.busy && state.connectionCheck === 'idle') {
-            void checkConnection().catch(error => showError(error.message));
+            void checkConnection();
         }
-        renderProgress();
     }
 
     // Reuse the AI options as a separate screen, without marking a connected website as deferred.
-    async function showAIChoice() {
+    function showAIChoice() {
         state.aiChoice = true;
         state.power = state.aiPower;
         pauseWebsiteVerification();
         watchAssistantLink(null);
         window.history?.replaceState(null, '', '#ai');
         go('connect');
-        if (state.power === 'key') await loadProviderKey();
-    }
-
-    async function loadProviderKey() {
-        const provider = field('provider').value;
-        if (keyRequest?.provider === provider) return;
-        keyRequest = null;
-        const input = field('api_key');
-        input.type = 'password';
-        input.value = providerKeys.get(provider) || '';
-        if (providerKeys.has(provider) || field('provider').selectedOptions[0]?.dataset.hasKey !== 'true') {
-            providerKeys.set(provider, input.value);
-            renderPower();
-            return;
-        }
-        const request = { provider };
-        keyRequest = request;
-        renderPower();
-        try {
-            const data = await post('aipkit_reveal_settings_credential', {
-                _ajax_nonce: config.syncNonce, scope: 'provider', identifier: provider,
-            });
-            if (keyRequest !== request) return;
-            input.value = String(data.credential || '');
-            providerKeys.set(provider, input.value);
-        } catch (error) {
-            if (keyRequest === request) showError(error.message);
-        } finally {
-            if (keyRequest === request) { keyRequest = null; renderPower(); }
-        }
-    }
-
-    function updateAllowanceOffer(offer) {
-        if (!offer || typeof offer.label !== 'string' || typeof offer.amounts !== 'string') return;
-        $('[data-cloud-offer-label]').textContent = offer.label;
-        $('[data-cloud-offer]').textContent = offer.amounts;
-        [['chatbot', offer.credits], ['website', offer.actions]].forEach(([goal, text]) => {
-            const badge = $(`[data-goal-offer="${goal}"]`);
-            if (badge && typeof text === 'string') badge.textContent = text;
-        });
-    }
-
-    /** The Cloud button: Resend while an email waits, Continue in the website steps, Connect for free elsewhere. */
-    function cloudButtonLabel() {
-        if (root.dataset.cloudPending === 'true') return __('Resend email', 'gpt3-ai-content-generator');
-        return websiteFlow() ? __('Continue', 'gpt3-ai-content-generator') : __('Connect for free', 'gpt3-ai-content-generator');
     }
 
     /** A short line inside the inbox card: not confirmed yet, sent again, or what went wrong. */
@@ -498,9 +592,21 @@ if (root) {
 
     function updateCloud(data) {
         const accountChanged = $('[data-cloud-email]').textContent !== (data.email || '');
-        if (accountChanged || (root.dataset.websiteReady === 'true') !== (data.websiteReady === true) || (root.dataset.cloud === 'connected') !== (data.connected === true)) state.connectionCheck = 'idle';
-        updateAllowanceOffer(data.allowanceOffer);
-        state.availableCredits = typeof data.availableCredits === 'string' ? data.availableCredits : null;
+        if (accountChanged) field('marketing').checked = false;
+        if (accountChanged || (root.dataset.cloud === 'connected' && !data.connected && !data.pendingEmail)) {
+            config.cloudConsent = field('consent').checked = false;
+        }
+        if (accountChanged || (root.dataset.websiteReady === 'true') !== (data.websiteReady === true) || (root.dataset.cloud === 'connected') !== (data.connected === true)) {
+            cancelLaunch();
+            state.connectionCheck = 'idle';
+            if (accountChanged || !data.connected) {
+                watchAssistantLink(null);
+                rememberSetup('');
+                Object.assign(state, { assistants: [], assistant: '', assistantChoosing: false, assistantAwaiting: '',
+                    pendingAccess: '', linkGrants: [], assistantFailed: '', popupBlocked: false });
+            }
+        }
+        if (data.allowanceOffer) state.allowanceOffer = data.allowanceOffer;
         cloudConnected = data.connected === true;
         root.dataset.cloud = data.connected ? 'connected' : 'none';
         $('[data-action="disconnect-cloud"]').hidden = !data.connected;
@@ -508,12 +614,13 @@ if (root) {
         root.dataset.cloudPending = String(data.pendingEmail === true);
         if (!data.connected || data.websiteReady !== true) state.connectionCheck = 'idle';
         root.dataset.websiteReady = String(data.websiteReady === true);
+        $('[data-assistant-terms]').hidden = data.websiteTermsAccepted === true;
         $('[data-cloud-account-controls]').hidden = !data.registered;
         $('[data-cloud-email-field]').hidden = !!data.registered;
         $('[data-cloud-marketing]').hidden = !!data.registered;
         $('[data-cloud-email]').textContent = data.email || '';
         const avatar = root.querySelector('.aipkit_cloud_account_avatar');
-        if (avatar) avatar.textContent = ([...(data.email || '')][0] || '').toLocaleUpperCase();
+        if (avatar) avatar.textContent = (Array.from(data.email || '')[0] || '').toLocaleUpperCase();
         const caption = root.querySelector('.aipkit_cloud_account_caption');
         if (caption) caption.hidden = !!data.connected;
         const verified = root.querySelector('.aipkit_cloud_account_verified');
@@ -529,19 +636,15 @@ if (root) {
         const editor = $('[data-cloud-email-editor]');
         editor.dataset.emailAction = data.emailUpdate?.action || '';
         editor.dataset.emailSecurity = data.emailUpdate?.security || '';
+        editor.dataset.ownershipSecurity = data.emailUpdate?.ownershipSecurity || '';
+        editor.dataset.pendingEmail = data.emailUpdate?.pendingEmail || '';
         editor.dataset.emailModule = data.emailUpdate?.moduleId || '';
-        $('[data-action="check-email"]').hidden = !data.pendingEmail;
-        $('[data-action="cloud"]').textContent = cloudButtonLabel();
-        $('[data-action="cloud"]').classList.toggle('aipkit-setup__btn--ghost', !!data.pendingEmail);
         root.dataset.resendEmailUrl = data.resendEmailUrl || '';
         $('[data-cloud-message]').textContent = data.message || '';
         $('[data-cloud-message]').hidden = !data.message || data.pendingEmail === true;
         // Check your inbox: the address, whether a resend exists for this account, and a fresh start once confirmed.
-        $$('[data-inbox-email]').forEach(email => { email.textContent = data.email || ''; });
-        const canResend = !(data.connected === true && !data.resendEmailUrl);
-        $$('[data-action="inbox-resend"]').forEach(button => { button.hidden = !canResend; });
-        // The website row's fine print is built around Resend, so it goes when Resend does.
-        $$('.aipkit-setup__inbox-short.aipkit-setup__inbox-fine').forEach(line => { line.hidden = !canResend; });
+        $('[data-inbox-email]').textContent = data.email || '';
+        $('[data-action="inbox-resend"]').hidden = data.connected === true && !data.resendEmailUrl;
         if (!data.pendingEmail) { inboxNote(''); root.dataset.inboxEditing = 'false'; }
         $('[data-action="retry-cloud"]').hidden = !data.retry;
         if (!data.connected && state.chatModel.startsWith('AIPufferCloud:')) {
@@ -556,11 +659,11 @@ if (root) {
     const accountEmail = bindAccountEmail(root, {
         busy,
         onEdit: editing => {
-            if (!editing) root.dataset.inboxEditing = 'false';
+            root.dataset.inboxEditing = String(editing && root.dataset.cloudPending === 'true');
             renderPower();
         },
         refresh: async () => {
-            root.dataset.cloudReady = 'false';
+            if (accountEmail.isEditing()) root.dataset.cloudReady = 'false';
             const data = await setup('cloud_state', { verify_email: 'yes' });
             updateCloud(data);
             publishCloudConnectionChange();
@@ -568,13 +671,14 @@ if (root) {
         },
     });
 
-    async function connectCloud(checkEmail = false, selectAI = false) {
+    async function connectCloud({ checkEmail = false, selectAI = false, signup = false } = {}) {
         // Continue carries the displayed agreement only on an explicit click. Return checks reuse saved consent.
         const consent = field('consent').checked || (websiteFlow() && (!checkEmail || config.cloudConsent === true));
         const data = await setup('cloud', {
             email: field('cloud_email').value, check_email: checkEmail ? 'yes' : '',
             consent: consent ? 'yes' : 'no', website_only: websiteFlow() && !selectAI ? 'yes' : '',
-            marketing: !websiteFlow() && field('marketing').checked ? 'yes' : '',
+            website_terms: signup && websiteFlow() ? $('[data-website-terms]').dataset.websiteTerms : '',
+            marketing: !websiteFlow() && !$('[data-cloud-marketing]').hidden && field('marketing').checked ? 'yes' : '',
         });
         updateCloud(data);
         if (!checkEmail) root.dataset.inboxEditing = 'false';
@@ -582,353 +686,466 @@ if (root) {
         return data;
     }
 
-    async function checkEmailConfirmation() {
-        inboxNote(__('Checking email confirmation…', 'gpt3-ai-content-generator'));
+    async function checkEmailConfirmation(automatic = false) {
         try {
-            await connectCloud(true);
-            if (root.dataset.cloudPending === 'true') inboxNote(__('Open the link in your email. If you already did, wait a few seconds and try again.', 'gpt3-ai-content-generator'));
+            await connectCloud({ checkEmail: true });
+            if (!automatic && root.dataset.cloudPending === 'true') inboxNote(__('No confirmation yet. If you’ve opened the link, try again in a few seconds.', 'gpt3-ai-content-generator'));
         } catch (error) {
             inboxNote(error.message, 'bad');
         }
     }
 
+    const assistantPanel = $('[data-assistant-panel]');
+    const assistantChoices = [...Object.keys(assistantHomes), 'other'];
+    const choiceFor = client => assistantHomes[client] ? client : 'other';
+
     /** The validated hosted-bridge connection page, or an error. */
-    function handoff(url) {
-        if (!url) return '';
-        const parsed = new URL(url);
-        if (parsed.protocol !== 'https:' || parsed.hostname !== 'mcp.aipuffer.org' || parsed.port || parsed.username || parsed.password || parsed.pathname !== '/connect' || parsed.hash) throw new Error(__('Invalid connection link. Try connecting again.', 'gpt3-ai-content-generator'));
-        parsed.searchParams.set('launch', '1');
-        parsed.searchParams.set('surface', 'onboarding');
-        $$('[data-assistant-link]').forEach(link => { link.href = parsed.href; });
+    function handoff(url, client) {
+        let parsed;
+        try { parsed = new URL(url); } catch (_) { throw new Error(assistantPanel.dataset.invalid); }
+        if (parsed.protocol !== 'https:' || parsed.hostname !== 'mcp.aipuffer.org' || parsed.port || parsed.username || parsed.password || parsed.pathname !== '/connect' || !parsed.searchParams.get('ticket') || parsed.hash) throw new Error(assistantPanel.dataset.invalid);
+        if (client === 'other') parsed.searchParams.set('surface', 'apps');
+        else {
+            parsed.searchParams.set('launch', '1');
+            parsed.searchParams.set('surface', 'onboarding');
+        }
         return parsed.href;
     }
 
-    const assistantNames = { chatgpt: 'ChatGPT', claude: 'Claude' };
-    const assistantSetupHint = (client, name) => client === 'chatgpt'
-        ? __('Install AI Puffer if needed, then connect and approve access to this website.', 'gpt3-ai-content-generator')
-        : client === 'claude' ? __('Click Connect in Claude, then approve access to this website.', 'gpt3-ai-content-generator')
-        : sprintf(__('Follow the steps there. This page shows when %s is connected.', 'gpt3-ai-content-generator'), name);
-    const pendingFor = (client) => state.assistants.find(item => item.state === 'pending' && item.client_hint === client);
-
-    /**
-     * Assistant rows, or one panel for the chosen assistant. States: waiting for Allow, back but not
-     * allowed yet, connected, connect failed, and link expired (a pending connection drops out after 10 minutes).
-     */
-    function renderAssistant() {
-        if (!state.assistant && !state.assistantChoosing) {
-            const resumed = state.assistants.find(item => item.state === 'pending' && item.connect_url);
-            if (resumed) state.assistant = resumed.client_hint;
-        }
-        const active = connectedAssistant();
-        const pending = state.assistant ? pendingFor(state.assistant) : null;
-        if (pending) state.assistantAwaiting = pending.grant_id;
-        let view = 'form';
-        if (active) view = 'connected';
-        else if (state.assistantChoosing || !state.assistant) view = 'form';
-        else if (state.assistantFailed) view = 'failed';
-        else if (pending?.connect_url) view = state.assistantNotYet ? 'notyet' : 'waiting';
-        else if (state.assistantAwaiting) view = 'expired';
-        const name = assistantNames[active?.client_hint || state.assistant] || __('your assistant', 'gpt3-ai-content-generator');
-        const panel = $('[data-assistant-panel]');
-        const known = Boolean(assistantNames[state.assistant]);
-        const linking = (view === 'waiting' || view === 'notyet') && known;
-        watchAssistantLink(view === 'waiting' || view === 'notyet' ? pending : null);
-        $('[data-onboarding-assistant]').hidden = view !== 'form';
-        panel.hidden = view === 'form';
-        panel.dataset.state = view;
-        panel.dataset.client = active?.client_hint || state.assistant || '';
-        panel.dataset.slow = String(linking && state.assistantSlow === true);
-        // While ChatGPT or Claude is linking, the page heading carries the title and the pill; the panel holds the steps.
-        panel.dataset.linking = String(linking);
-        // While setting up, the panel is the guide: its title names the app, a small chip carries the state.
-        const guideTitle = state.assistant === 'other' ? __('Set up another MCP app', 'gpt3-ai-content-generator')
-            : state.assistantSlow ? __('Still setting up? Here are the steps', 'gpt3-ai-content-generator')
-                : state.assistantOpened ? sprintf(__('Finish in the %s tab', 'gpt3-ai-content-generator'), name) : sprintf(__('Set up %s', 'gpt3-ai-content-generator'), name);
-        const copy = {
-            waiting: [guideTitle, known && !state.assistantSlow ? assistantSetupHint(state.assistant, name) : ''],
-            notyet: [guideTitle, sprintf(__('Choose Allow on the connection page in %s. Return here and select Check.', 'gpt3-ai-content-generator'), name)],
-            connected: [sprintf(__('%s is connected', 'gpt3-ai-content-generator'), name), sprintf(__('You can now manage this site from %s.', 'gpt3-ai-content-generator'), name)],
-            failed: [sprintf(__('%s couldn’t be connected', 'gpt3-ai-content-generator'), name), state.assistantFailed],
-            expired: [__('This connection link expired', 'gpt3-ai-content-generator'), __('Links last 10 minutes. Start a new one to continue.', 'gpt3-ai-content-generator')],
-            form: ['', ''],
-        }[view];
-        $('[data-assistant-title]').textContent = copy[0].charAt(0).toUpperCase() + copy[0].slice(1);
-        $('[data-assistant-text]').textContent = copy[1];
-        $('[data-assistant-text]').hidden = !copy[1];
-        $('[data-assistant-icon]').textContent = view === 'connected' ? '✓' : (['waiting', 'notyet'].includes(view) ? '' : '!');
-        const chip = $('[data-assistant-chip]');
-        const waitingFor = !state.assistantSlow ? __('Waiting for %s…', 'gpt3-ai-content-generator')
-            : linkWatch.stopped ? __('Still waiting for %s', 'gpt3-ai-content-generator') : __('Still waiting for %s · checking every few seconds', 'gpt3-ai-content-generator');
-        chip.textContent = view === 'waiting' ? (known ? sprintf(waitingFor, name) : __('Waiting', 'gpt3-ai-content-generator'))
-            : view === 'notyet' ? __('Not allowed yet', 'gpt3-ai-content-generator') : '';
-        chip.hidden = !chip.textContent;
-        root.querySelectorAll('[data-mcp-instructions]').forEach(item => { item.hidden = item.dataset.mcpInstructions !== (state.assistant || 'other'); });
-        // The same steps as Settings for every assistant. After a minute they fold to one line under the ways to finish.
-        const setupSteps = $('[data-mcp-setup]');
-        setupSteps.hidden = !['waiting', 'notyet'].includes(view);
-        const stepsFold = $('[data-setup-again]');
-        if (stepsFold) {
-            const folded = String(linking && state.assistantSlow === true);
-            stepsFold.hidden = setupSteps.hidden;
-            if (stepsFold.dataset.folded !== folded) { stepsFold.dataset.folded = folded; stepsFold.open = folded !== 'true'; }
-        }
-
-        let link = '';
-        try { link = view === 'waiting' || view === 'notyet' ? handoff(pending.connect_url) : ''; } catch (_) { link = ''; }
-        $('[data-assistant-handoff]').hidden = !link;
-        // Waiting controls: Open again, Use Claude instead and Check now; after a minute each gets a line (and the guide joins).
-        const fix = (key, shown) => { const row = $(`[data-fix="${key}"]`); if (row) row.hidden = !shown; };
-        // Step 1 holds Open while waiting; after a minute Open again also leads the ways to finish.
-        fix('open', Boolean(link) && known && state.assistantSlow === true);
-        fix('guide', linking && state.assistantSlow === true);
-        fix('switch', linking);
-        $('[data-assistant-open]').textContent = sprintf(state.assistantOpened ? __('Open %s again', 'gpt3-ai-content-generator') : __('Open %s', 'gpt3-ai-content-generator'), name);
-        $('[data-assistant-guide]').href = assistantGuides[state.assistant] || assistantGuides.other;
-        const other = state.assistant === 'claude' ? 'chatgpt' : 'claude';
-        $('[data-assistant-fix-other]').textContent = sprintf(__('Try %s instead', 'gpt3-ai-content-generator'), assistantNames[other]);
-        const change = $('[data-action="assistant-switch"]');
-        change.className = state.assistantSlow ? 'aipkit-setup__btn aipkit-setup__btn--ghost' : 'aipkit-setup__link';
-        change.textContent = sprintf(state.assistantSlow ? __('Use %s', 'gpt3-ai-content-generator') : __('Use %s instead', 'gpt3-ai-content-generator'), assistantNames[other]);
-        $('[data-action="check-assistant"]').textContent = view === 'notyet' || (linking && linkWatch.stopped) ? __('Check again', 'gpt3-ai-content-generator') : linking ? __('Check now', 'gpt3-ai-content-generator') : __('Check', 'gpt3-ai-content-generator');
-        const again = $('[data-action="assistant-again"]');
-        again.hidden = view !== 'failed' && view !== 'expired';
-        again.textContent = view === 'expired' ? __('Start again', 'gpt3-ai-content-generator') : __('Try again', 'gpt3-ai-content-generator');
-        // While ChatGPT or Claude is waiting, Use Claude instead covers switching; the full chooser stays for the rest.
-        $('[data-action="assistant-choose"]').hidden = view === 'connected' || linking;
-        return view;
+    const usablePending = item => item.state === 'pending' && item.setup !== false
+        && (!item.expires_at || item.expires_at * 1000 > Date.now());
+    const pendingFor = client => state.assistants.find(item => usablePending(item) && item.client_hint === client);
+    const setupStorage = 'aipkit-setup:' + config.ajaxUrl;
+    // Scope the choice to this tab. Store only row IDs. All authority,
+    // URLs and the current user/site still come from WordPress on every load.
+    function rememberSetup(id) {
+        try {
+            if (!id) window.sessionStorage?.removeItem(setupStorage);
+            else window.sessionStorage?.setItem(setupStorage, JSON.stringify({
+                id, ids: state.linkGrants.slice(-5),
+            }));
+        } catch (_) { /* Storage is optional. */ }
     }
 
-    const assistantGuides = {
-        chatgpt: 'https://aipower.org/docs/start/connect-chatgpt/',
-        claude: 'https://aipower.org/docs/start/connect-claude/',
-        other: 'https://aipower.org/docs/start/connect-cursor-claude-code/',
-    };
+    function resumeSetup() {
+        let saved;
+        try { saved = JSON.parse(window.sessionStorage?.getItem(setupStorage) || 'null'); }
+        catch (_) { /* Fall back to the current user's live rows. */ }
+        const ids = Array.isArray(saved?.ids) ? saved.ids.slice(-5) : [];
+        const current = state.assistants.filter(item => (usablePending(item) || item.state === 'active')
+            && (ids.includes(item.grant_id) || item.setup === true));
+        state.linkGrants = current.map(item => item.grant_id);
+        const selected = current.find(item => item.grant_id === saved?.id);
+        const resumed = selected || current.find(usablePending)
+            || state.assistants.find(item => usablePending(item) && item.connect_url)
+            || state.assistants.find(item => item.state === 'pending' && item.setup !== false && item.connect_url);
+        if (resumed?.state === 'pending') {
+            state.assistant = resumed.client_hint;
+            state.pendingAccess = resumed.access_level || '';
+        }
+    }
+
+    // Reveal the last step on short screens, keeping the assistant choices in view.
+    function revealAssistant(instant = false) {
+        if (assistantPanel.hidden || !assistantPanel.getBoundingClientRect) return;
+        const panel = assistantPanel.getBoundingClientRect();
+        const anchor = $('.aipkit-setup__picks').getBoundingClientRect();
+        const offset = Math.min(anchor.top - contentTop(), panel.bottom + 12 - window.innerHeight);
+        if (offset > 0) window.scrollBy({ top: offset, behavior: instant || window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+    }
+
+    // Keep the step number and previous rows anchored while the content below changes height.
+    let rowMotion;
+    function animateAssistantRow(row, before) {
+        if (!before || !row.animate || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+        rowMotion?.cancel();
+        const after = row.offsetHeight;
+        if (after && before !== after) {
+            rowMotion = row.animate([{ height: before + 'px', overflow: 'clip' }, { height: after + 'px', overflow: 'clip' }],
+                { duration: 220, easing: 'cubic-bezier(.23, 1, .32, 1)' });
+        }
+    }
+
+    function approvalFeedback(client, paused) {
+        if (linkWatch.request?.manual) return __('Checking connection…', 'gpt3-ai-content-generator');
+        if (linkWatch.error) return linkWatch.error;
+        if (state.popupBlocked) return linkWatch.checked ? __('Still waiting for approval.', 'gpt3-ai-content-generator') : '';
+        if (paused) return linkWatch.checked
+            ? __('Still waiting. Choose Allow, then check again.', 'gpt3-ai-content-generator')
+            : __('Automatic checks paused. Check again after approval.', 'gpt3-ai-content-generator');
+        if (!linkWatch.checked) return __('Waiting for approval. We’ll keep checking.', 'gpt3-ai-content-generator');
+        if (!assistantNames[client]) return __('Still waiting. Finish setup in your app and choose Allow.', 'gpt3-ai-content-generator');
+        /* translators: %s: assistant name, such as ChatGPT. */
+        return sprintf(__('Still waiting. Return to %s and choose Allow when prompted.', 'gpt3-ai-content-generator'), assistantNames[client]);
+    }
+
+    function renderAssistant() {
+        if (!state.assistant && !state.assistantChoosing) resumeSetup();
+        const active = connectedAssistant();
+        if (!active && state.assistantAwaiting && !pendingFor(state.assistant) && !launch) {
+            const sibling = state.assistants.find(item => usablePending(item) && (item.setup || state.linkGrants.includes(item.grant_id)));
+            if (sibling) chooseAssistant(sibling.client_hint);
+        }
+        const client = state.assistant;
+        const pending = client ? pendingFor(client) : null;
+        if (!active && pending && !state.assistantChoosing) {
+            state.assistantAwaiting = pending.grant_id;
+            if (!state.linkGrants.includes(pending.grant_id)) state.linkGrants.push(pending.grant_id);
+        }
+        if (active) rememberSetup('');
+        else if (pending && !state.assistantChoosing && !launch) rememberSetup(pending.grant_id);
+        let view = 'form';
+        if (active) view = 'connected';
+        else if (launch) view = 'opening';
+        else if (client && !state.assistantChoosing) {
+            if (state.assistantFailed) view = 'failed';
+            else if (pending?.connect_url) {
+                try {
+                    handoff(pending.connect_url, client);
+                    view = 'waiting';
+                } catch (error) {
+                    state.assistantFailed = error.message;
+                    view = 'failed';
+                }
+            } else if (state.assistantAwaiting || state.assistants.some(item => item.client_hint === client && item.state === 'pending')) view = 'expired';
+        }
+        const opening = view === 'opening';
+        const waiting = view === 'waiting';
+        const panel = assistantPanel;
+        const row = $('[data-flow-step="connect"]');
+        const target = choiceFor(client);
+        const changed = panel.dataset.client !== client || panel.dataset.state !== view;
+        const before = changed && state.step === 'connect' ? row.offsetHeight : 0;
+        const focused = changed && document.activeElement && $('[data-assistant-setup]').contains(document.activeElement);
+        // A just-closed sibling can disappear one status read before the winner.
+        const remaining = state.assistants.find(item => usablePending(item) && (item.setup || state.linkGrants.includes(item.grant_id)));
+        watchAssistantLink(websiteFlow() && root.dataset.websiteReady === 'true' && client && !active && !launch && !deferredWebsite()
+            ? (waiting ? pending : remaining) : null);
+        $('[data-onboarding-assistant]').hidden = view === 'connected';
+        panel.hidden = view === 'form' || view === 'connected';
+        for (const id of assistantChoices) {
+            $(`[data-assistant="${id}"]`).setAttribute('aria-expanded', String(!panel.hidden && target === id));
+        }
+        const again = $('[data-action="assistant-again"]');
+        const check = $('[data-action="check-assistant"]');
+        const actions = $('[data-assistant-handoff]');
+        const notice = $('[data-assistant-notice]');
+        const recovery = target === 'other' || view === 'failed' || (waiting && state.popupBlocked);
+        const destination = recovery ? $('[data-assistant-recovery]') : $('[data-primary-check]');
+        // Share the action row without disturbing focus during background checks.
+        if (actions.parentElement !== destination) {
+            const messageSlot = recovery ? destination : $('[data-primary-next]');
+            messageSlot.appendChild(notice);
+            destination.appendChild(actions);
+        }
+        panel.dataset.state = view;
+        panel.dataset.client = client;
+        const paused = Date.now() >= linkWatch.until;
+        const fallback = state.popupBlocked || paused || Date.now() >= linkWatch.manualAt;
+        const checkFocused = document.activeElement === check;
+        check.hidden = !waiting || !fallback;
+        check.disabled = state.busy;
+        // Keep keyboard focus on the button while the shared status request runs.
+        if (linkWatch.request?.manual) {
+            check.setAttribute('aria-busy', 'true');
+            check.setAttribute('aria-disabled', 'true');
+        } else {
+            check.removeAttribute('aria-busy');
+            check.removeAttribute('aria-disabled');
+        }
+        const status = $('[data-assistant-waiting]');
+        status.hidden = !opening && !(waiting && !fallback);
+        actions.hidden = panel.hidden;
+        again.hidden = view !== 'failed' && view !== 'expired';
+        if (!panel.hidden) {
+            const title = view === 'expired' ? __('Link expired', 'gpt3-ai-content-generator')
+                : view === 'failed' ? __('Connection failed', 'gpt3-ai-content-generator') : '';
+            const result = check.hidden ? '' : approvalFeedback(client, paused);
+            const message = view === 'failed' ? state.assistantFailed
+                : view === 'expired' && target === 'other' ? panel.dataset.expired
+                    : waiting && state.popupBlocked ? panel.dataset.popup : '';
+            // Do not rewrite live regions or focus on a status poll.
+            const update = (node, value) => {
+                if (node.textContent !== value) node.textContent = value;
+            };
+            if (!status.hidden) {
+                const label = !opening ? __('Waiting for approval…', 'gpt3-ai-content-generator')
+                    : target === 'other' ? __('Opening setup…', 'gpt3-ai-content-generator')
+                        : sprintf(__('Opening %s…', 'gpt3-ai-content-generator'), assistantNames[client]);
+                update(status, label);
+            }
+            notice.hidden = !title && !message;
+            update($('[data-assistant-title]'), title);
+            $('[data-assistant-title]').hidden = !title;
+            update($('[data-assistant-text]'), message);
+            $('[data-assistant-text]').hidden = !message;
+            $('[data-assistant-directions]').hidden = recovery;
+            if (changed) {
+                $$('[data-client-guide]').forEach(guide => {
+                    guide.toggleAttribute('inert', guide.dataset.clientGuide !== target);
+                });
+            }
+            if (!again.hidden) update(again, view === 'expired' ? __('Start again', 'gpt3-ai-content-generator') : __('Try again', 'gpt3-ai-content-generator'));
+            update($('[data-assistant-result]'), result);
+            if (checkFocused && !again.hidden) again.focus({ preventScroll: true });
+        }
+        return { before, focused };
+    }
+
+    function pauseLinkCheck() {
+        clearTimeout(linkWatch.timer);
+        linkWatch.timer = null;
+        linkWatch.request?.controller.abort();
+        linkWatch.request = null;
+    }
 
     /**
      * Setup only: while a link waits for Allow and this screen is visible, ask the bridge every few seconds whether
      * it was approved (one status read, nothing else). Hidden tabs pause and check again on return; it stops once
-     * connected, skipped or left, and after five minutes Check again takes over. After a minute, other ways to finish show.
+     * connected, skipped or left, and after five minutes the manual check takes over.
      */
     function watchAssistantLink(pending) {
         const grant = pending && state.step === 'connect' && !pageGone ? pending.grant_id : '';
         if (grant !== linkWatch.grant) {
-            clearTimeout(linkWatch.timer); clearTimeout(linkWatch.slowTimer);
-            linkWatch.controller?.abort(); linkWatch.controller = null; linkWatch.generation++;
-            Object.assign(linkWatch, { grant, timer: null, slowTimer: null, since: Date.now(), stopped: false });
-            state.assistantSlow = false;
-            if (grant) linkWatch.slowTimer = setTimeout(() => { linkWatch.slowTimer = null; state.assistantSlow = true; renderPower(); }, 60000);
+            pauseLinkCheck();
+            Object.assign(linkWatch, { grant, until: Date.now() + 300000, manualAt: Infinity, checked: false, error: '' });
         }
-        if (!grant || document.visibilityState === 'hidden') { clearTimeout(linkWatch.timer); linkWatch.timer = null; return; }
-        if (!linkWatch.timer && !linkWatch.controller && !linkWatch.stopped) linkWatch.timer = setTimeout(() => { linkWatch.timer = null; void pollAssistantLink(grant); }, 4000);
+        if (!grant || document.visibilityState === 'hidden' || linkWatch.timer || linkWatch.request) return;
+        const remaining = pending.expires_at ? pending.expires_at * 1000 - Date.now() : Infinity;
+        // Once polling stops, only the local expiry can change the instructions.
+        if (Date.now() >= linkWatch.until) {
+            if (pending.expires_at) linkWatch.timer = setTimeout(() => { linkWatch.timer = null; renderPower(); }, remaining);
+        } else {
+            linkWatch.timer = setTimeout(() => { linkWatch.timer = null; void pollAssistantLink(grant); }, Math.min(4000, remaining, linkWatch.until - Date.now()));
+        }
     }
 
-    async function pollAssistantLink(grant) {
-        const generation = linkWatch.generation;
-        const current = () => !pageGone && state.step === 'connect' && websiteFlow() && !state.assistantChoosing && linkWatch.grant === grant && linkWatch.generation === generation && document.visibilityState !== 'hidden';
-        if (!current() || linkWatch.controller) return;
-        clearTimeout(linkWatch.timer); linkWatch.timer = null;
-        if (Date.now() - linkWatch.since >= 300000) { linkWatch.stopped = true; renderPower(); return; }
-        if (state.busy) { renderPower(); return; }
-        const controller = new AbortController(); linkWatch.controller = controller;
+    async function pollAssistantLink(grant, manual = false) {
+        if (!grant || grant !== linkWatch.grant || pageGone || state.step !== 'connect' || !websiteFlow() || document.visibilityState === 'hidden') return;
+        if (linkWatch.request && (!manual || linkWatch.request.manual)) return;
+        if (state.busy || (!manual && Date.now() >= linkWatch.until)) { renderPower(); return; }
+        const links = state.assistants.filter(item => usablePending(item) && (item.setup || item.grant_id === grant || state.linkGrants.includes(item.grant_id)));
+        if (!links.some(item => item.grant_id === grant)) { renderPower(); return; }
+        // Join a poll for this exact link. A click never checks a sibling instead.
+        if (linkWatch.request?.id === grant) {
+            linkWatch.request.manual = true;
+            renderAssistant();
+            return;
+        }
+        pauseLinkCheck();
+        const id = manual ? grant : links[linkWatch.turn++ % links.length].grant_id;
+        const controller = new AbortController();
+        const request = { controller, id, manual };
+        linkWatch.request = request;
+        if (manual) renderAssistant();
         const timeout = setTimeout(() => controller.abort(), 12000);
-        const links = state.assistants.filter(item => item.state === 'pending' && (item.grant_id === grant || state.linkGrants.includes(item.grant_id)));
-        const checked = links.length ? links[(linkWatch.turn = (linkWatch.turn || 0) + 1) % links.length].grant_id : grant;
         try {
-            const data = await post('aipkit_onboarding', { _wpnonce: config.nonce, op: 'assistant_status', grant_id: checked }, false, controller.signal);
-            if (current() && Array.isArray(data.assistants)) state.assistants = data.assistants;
-        } catch (_) { /* Check now stays available; one later tick can retry. */ }
-        finally {
+            const data = await post('aipkit_onboarding', { _wpnonce: config.nonce, op: 'assistant_status', grant_id: id }, false, controller.signal);
+            if (linkWatch.request !== request) return;
+            if (controller.signal.aborted || !Array.isArray(data.assistants)) throw new Error();
+            state.assistants = data.assistants;
+            if (id === grant) {
+                if (data.checkFailed) throw new Error();
+                linkWatch.error = '';
+                if (request.manual) linkWatch.checked = true;
+            }
+        } catch (error) {
+            if (linkWatch.request === request && id === grant) {
+                linkWatch.manualAt = 0;
+                linkWatch.error = error.data?.message || __('We couldn’t check the connection. Try again in a moment.', 'gpt3-ai-content-generator');
+            }
+        } finally {
             clearTimeout(timeout);
-            if (linkWatch.controller === controller) linkWatch.controller = null;
-            if (current()) renderPower();
+            if (linkWatch.request === request) {
+                linkWatch.request = null;
+                renderPower();
+            }
         }
     }
 
-    async function refreshWebsiteAllowance() {
-        try {
-            const data = await post('aipkit_mcp_settings', { _wpnonce: config.mcpNonce, surface: 'onboarding', mcp_action: 'usage' });
-            if (!pageGone) updateAllowanceOffer(data.allowanceOffer);
-        } catch (_) { /* An allowance refresh must never prevent finishing setup. */ }
-    }
+    const connectionContext = () => [root.dataset.cloud, root.dataset.websiteReady, $('[data-cloud-email]').textContent].join('\n');
 
-    async function assistantRequest(action, fields = {}, accept = null) {
+    async function assistantRequest(action, fields = {}) {
+        const account = connectionContext();
         const data = await post('aipkit_mcp_settings', { _wpnonce: config.mcpNonce, surface: 'onboarding', mcp_action: action, ...fields });
-        if (accept && !accept()) return data;
-        updateAllowanceOffer(data.allowanceOffer);
+        if (account !== connectionContext() || pageGone) return data;
         state.assistants = Array.isArray(data.assistants) ? data.assistants : [];
-        const pending = state.assistants.find(item => item.state === 'pending' && (!state.assistant || item.client_hint === state.assistant));
-        handoff(data.pair?.connect_url || pending?.connect_url);
-        renderPower();
-        if (action !== 'view') publishCloudConnectionChange();
-        // Waiting is not an error: a Check that finds no Allow yet turns the panel amber instead of a banner.
-        if (action === 'recheck') state.assistantNotYet = !connectedAssistant() && Boolean(pendingFor(state.assistant));
+        if (action === 'connect') {
+            publishCloudConnectionChange();
+            $('[data-assistant-terms]').hidden = true;
+            const created = data.pair?.grant_id || pendingFor(fields.client)?.grant_id;
+            if (created && !state.linkGrants.includes(created)) state.linkGrants.push(created);
+            return data;
+        }
         renderPower();
         return data;
-    }
-
-    function renderCheckProgress(rows) {
-        const list = $('[data-connection-progress-rows]');
-        list.replaceChildren(...rows.map(row => {
-            const item = document.createElement('li');
-            item.dataset.status = row.status;
-            const icon = document.createElement('span');
-            icon.className = 'aipkit-setup__checks-icon';
-            icon.setAttribute('aria-hidden', 'true');
-            icon.textContent = row.status === 'passed' ? '✓' : row.status === 'checking' ? '' : '!';
-            const name = document.createElement('span'); name.textContent = row.name;
-            item.append(icon, name);
-            return item;
-        }));
     }
 
     function checkConnection() {
         if (checkRequest) return checkRequest;
         state.connectionCheck = 'checking';
-        checkRequest = runConnectionCheck().finally(() => { checkRequest = null; renderPower(); });
-        renderPower();
+        checkRequest = runConnectionCheck().finally(() => {
+            checkRequest = null;
+            const retryFocused = document.activeElement === $('[data-action="check-connection"]');
+            renderPower();
+            if (retryFocused && state.step === 'connect' && websiteFlow() && state.connectionCheck === 'passed') {
+                (connectedAssistant() ? firstRequestAction() : $('[data-assistant="chatgpt"]')).focus({ preventScroll: true });
+            }
+        });
         return checkRequest;
     }
 
     async function runConnectionCheck() {
-        const context = () => [root.dataset.cloud, root.dataset.websiteReady, $('[data-cloud-email]').textContent].join('\n');
-        const progress = $('[data-connection-progress]');
-        const saved = $('[data-onboarding-connection-check]');
-        progress.hidden = false;
-        progress.setAttribute('aria-busy', 'true');
-        $('[data-connection-progress-title]').textContent = __('Checking your website…', 'gpt3-ai-content-generator');
-        saved.hidden = true;
-        saved.innerHTML = '';
-        renderCheckProgress([{ name: __('Checking your website…', 'gpt3-ai-content-generator'), status: 'checking' }]);
+        const message = $('[data-check-message]');
+        const results = $('[data-check-results]');
         try {
-            const checkedContext = context();
+            const checkedContext = connectionContext();
             const data = await post('aipkit_mcp_settings', { _wpnonce: config.mcpNonce, surface: 'onboarding', mcp_action: 'diagnostics' });
-            if (typeof data.websiteBlocked !== 'boolean' || typeof data.addressBlocked !== 'boolean' || typeof data.diagnosticHtml !== 'string' || typeof data.ready !== 'boolean' || !Array.isArray(data.rows)) throw new Error(__('The connection check could not finish. Try again.', 'gpt3-ai-content-generator'));
-            if (context() !== checkedContext) throw new Error(__('The Cloud connection changed. Check again.', 'gpt3-ai-content-generator'));
+            if (typeof data.websiteBlocked !== 'boolean' || typeof data.addressBlocked !== 'boolean' || typeof data.ready !== 'boolean'
+                || (!data.ready && (typeof data.message !== 'string' || !data.message || typeof data.diagnosticHtml !== 'string'))) {
+                throw new Error(__('The connection check could not finish. Try again.', 'gpt3-ai-content-generator'));
+            }
+            if (connectionContext() !== checkedContext) throw new Error(__('The Cloud connection changed. Check again.', 'gpt3-ai-content-generator'));
             root.dataset.websiteAddressBlocked = String(data.addressBlocked);
             root.dataset.websiteConnectionBlocked = String(data.websiteBlocked || !data.ready);
             state.connectionCheck = data.ready ? 'passed' : 'failed';
-            saved.innerHTML = data.diagnosticHtml;
-            progress.hidden = true;
-            renderPower();
-            return data;
+            message.textContent = data.ready ? '' : data.message;
+            results.innerHTML = data.ready ? '' : data.diagnosticHtml;
         } catch (error) {
             state.connectionCheck = 'failed';
             root.dataset.websiteConnectionBlocked = 'true';
-            $('[data-connection-progress-title]').textContent = __('The connection check could not finish. Try again.', 'gpt3-ai-content-generator');
-            renderCheckProgress([{ name: __('Connection check', 'gpt3-ai-content-generator'), status: 'failed' }]);
-            throw error;
-        } finally {
-            progress.setAttribute('aria-busy', 'false');
-            saved.hidden = !websiteFlow();
+            message.textContent = error.message;
+            results.replaceChildren();
         }
-    }
-
-    async function checkAssistant() {
-        const item = state.assistants.find(entry => ['pending', 'active', 'paused'].includes(entry.state) && (!state.assistant || entry.client_hint === state.assistant));
-        return assistantRequest(item ? 'recheck' : 'view', item ? { grant_id: item.grant_id } : {});
     }
 
     function useConnection(data) {
         const model = `${data.provider}:${data.model}`;
         if (state.chatModel && state.chatModel !== model) {
+            const previousBot = chatRecord()?.config;
             resetChatWidget();
-            window.aipkit_regenerateConversationUUID?.();
+            if (previousBot?.botId) window.aipkit_regenerateConversationUUID?.(previousBot);
         }
         state.chatModel = model;
         state.connection = data.label;
     }
 
-    function renderSummary() {
-        const tools = state.goals.map((goal) => $(`[data-goal="${goal}"]`).dataset.moduleName);
-        const unique = [...new Set(tools)];
-        const active = connectedAssistant() || state.assistants.find(item => item.state === 'active');
-        const others = unique.filter((name) => name !== $('[data-goal="website"]').dataset.moduleName);
-        const joined = others.length > 1 ? sprintf(__('%1$s and %2$s', 'gpt3-ai-content-generator'), others.slice(0, -1).join(', '), others.at(-1)) : (others[0] || '');
-        const websiteOnly = websiteGoal() && !otherGoal();
-        const aiReady = state.power !== 'later' && Boolean(state.connection);
-        let lead;
-        if (websiteOnly) {
-            lead = active
-                ? sprintf(__('%s can now manage your site. Everything it does shows up in Website activity.', 'gpt3-ai-content-generator'), { chatgpt: 'ChatGPT', claude: 'Claude' }[active.client_hint] || __('Your assistant', 'gpt3-ai-content-generator'))
-                : __('Still to do: connect ChatGPT or Claude to manage your website.', 'gpt3-ai-content-generator');
-        } else {
-            lead = aiReady
-                ? sprintf(others.length > 1 ? __('%s are ready.', 'gpt3-ai-content-generator') : __('%s is ready.', 'gpt3-ai-content-generator'), joined)
-                : __('Connect AI to finish setting up your tools.', 'gpt3-ai-content-generator');
-            if (websiteGoal() && active && !aiReady) lead = sprintf(__('%s is connected. Connect AI to finish setting up your tools.', 'gpt3-ai-content-generator'), assistantHomes[active.client_hint]?.[0] || __('Your assistant', 'gpt3-ai-content-generator'));
-            if (websiteGoal() && active && aiReady) lead = sprintf(others.length > 1
-                ? __('%1$s is connected and %2$s are ready.', 'gpt3-ai-content-generator')
-                : __('%1$s is connected and %2$s is ready.', 'gpt3-ai-content-generator'), assistantHomes[active.client_hint]?.[0] || __('Your assistant', 'gpt3-ai-content-generator'), joined);
-            if (websiteGoal() && !active) lead += ' ' + __('Still to do: connect ChatGPT or Claude to manage your website.', 'gpt3-ai-content-generator');
+    function renderSummary(retry = '') {
+        const website = websiteGoal();
+        const chatbot = state.goals.includes('chatbot');
+        const forms = state.goals.includes('forms');
+        const single = state.goals.length === 1;
+        const active = website && connectedAssistant();
+        const home = active && assistantHomes[active.client_hint];
+        const assistant = assistantNames[active?.client_hint] || __('Your assistant', 'gpt3-ai-content-generator');
+        const site = root.dataset.siteHost || __('your site', 'gpt3-ai-content-generator');
+        // Returning to the website step sets power to Cloud, even for tools using a personal key.
+        const aiReady = state.aiPower !== 'later' && Boolean(state.connection);
+        const needsAI = (chatbot || forms) && !aiReady;
+        const needsWebsite = website && !active;
+        const pendingEmail = root.dataset.cloudPending === 'true';
+        const live = state.saved.has('chatbot');
+        const created = state.saved.has('forms');
+        const waiting = needsWebsite || needsAI;
+        const complete = !waiting && (!chatbot || live) && (!forms || created);
+        let heading = __('You’re all set!', 'gpt3-ai-content-generator');
+        if (retry) heading = __('We couldn’t finish setup', 'gpt3-ai-content-generator');
+        else if (waiting) heading = __('Let’s finish setting up', 'gpt3-ai-content-generator');
+        else if (!complete) heading = __('Your progress is saved', 'gpt3-ai-content-generator');
+        else if (single && website) heading = sprintf(__('%s is connected!', 'gpt3-ai-content-generator'), assistant);
+        else if (single && chatbot) heading = __('Your chatbot is live!', 'gpt3-ai-content-generator');
+        else if (single && forms) heading = __('Your first AI form is ready!', 'gpt3-ai-content-generator');
+        $('[data-done-heading]').textContent = heading;
+        $('[data-done-spark]').hidden = !complete || !!retry;
+        const note = $('[data-done-note]');
+        note.hidden = complete && !retry;
+        if (retry) note.setAttribute('role', 'alert');
+        else note.removeAttribute('role');
+        note.textContent = retry || (waiting
+            ? __('You can pick this up again from your AI Puffer dashboard.', 'gpt3-ai-content-generator')
+            : __('Come back to these tools anytime in AI Puffer.', 'gpt3-ai-content-generator'));
+
+        function row(goal, visible, title, detail, ready = true) {
+            const item = $(`[data-done-row="${goal}"]`);
+            item.hidden = !visible;
+            if (!visible) return;
+            item.dataset.ready = String(ready);
+            item.querySelector('[data-done-title]').textContent = title;
+            item.querySelector('[data-done-status]').textContent = detail;
         }
-        $('[data-summary-lead]').textContent = lead;
-        // The setup checklist: one row per step with its state in a few words and its own action.
-        const doneRow = (row, ready, status) => {
-            row.dataset.ready = String(ready);
-            row.querySelector('[data-done-status]').textContent = status;
-            const open = row.querySelector('[data-done-open]');
-            if (open) open.hidden = !ready;
-            row.querySelector('[data-done-connect]').hidden = ready;
-        };
-        // The free account comes first whenever Cloud runs the setup; its allowance is the status.
-        const accountRow = $('[data-done-row="account"]');
-        const accountReady = root.dataset.cloud === 'connected' && (websiteGoal() ? root.dataset.websiteReady : root.dataset.cloudReady) === 'true';
-        accountRow.hidden = !(websiteGoal() || state.power === 'cloud');
-        accountRow.querySelector('[data-done-title]').textContent = accountReady ? __('Account ready', 'gpt3-ai-content-generator') : __('Finish your free account', 'gpt3-ai-content-generator');
-        doneRow(accountRow, accountReady, accountReady ? sprintf(__('%s every month', 'gpt3-ai-content-generator'), $('[data-cloud-offer]').textContent) : __('Confirm your email to start', 'gpt3-ai-content-generator'));
-        const home = assistantHomes[active?.client_hint];
-        const assistant = home ? home[0] : __('your assistant', 'gpt3-ai-content-generator');
-        const websiteRow = $('[data-done-row="website"]');
-        websiteRow.hidden = !websiteGoal();
-        websiteRow.querySelector('[data-done-title]').textContent = active ? $('[data-goal="website"]').dataset.moduleName : __('Connect ChatGPT or Claude', 'gpt3-ai-content-generator');
-        doneRow(websiteRow, Boolean(active), !active ? sprintf(__('Lets them manage %s for you · about 1 minute', 'gpt3-ai-content-generator'), root.dataset.siteHost || __('your site', 'gpt3-ai-content-generator'))
-            : websiteReadConfirmed(active) ? sprintf(__('Connected to %s', 'gpt3-ai-content-generator'), assistant)
-                : sprintf(__('Connected to %s · website read not confirmed', 'gpt3-ai-content-generator'), assistant));
-        // Each tool says what setup actually did with it: live, tested, created, or just ready.
-        const toolStatus = {
-            chatbot: () => state.saved.has('chatbot') ? __('Live on your site', 'gpt3-ai-content-generator')
-                : state.results.has('chatbot') ? __('Tested · not on your site yet', 'gpt3-ai-content-generator') : __('Ready to try', 'gpt3-ai-content-generator'),
-            forms: () => state.saved.has('forms') ? __('Form created', 'gpt3-ai-content-generator') : __('Ready', 'gpt3-ai-content-generator'),
-            write: () => state.saved.has('write') ? __('Draft saved to Posts', 'gpt3-ai-content-generator')
-                : state.saved.has('auto') ? __('Automation created', 'gpt3-ai-content-generator')
-                    : state.saved.has('products') ? __('Product description saved', 'gpt3-ai-content-generator') : __('Ready', 'gpt3-ai-content-generator'),
-        };
-        ['chatbot', 'forms', 'write'].forEach((goal) => {
-            const row = $(`[data-done-row="${goal}"]`);
-            row.hidden = !state.goals.includes(goal);
-            doneRow(row, aiReady, aiReady ? toolStatus[goal]()
-                : goal === 'chatbot' ? __('Needs an AI connection to answer', 'gpt3-ai-content-generator') : __('Needs an AI connection', 'gpt3-ai-content-generator'));
-        });
-        // Every step done: "You're all set". Otherwise how many are done, and the open steps wait on the Dashboard.
-        const rows = ['account', 'website', 'chatbot', 'forms', 'write'].map(key => $(`[data-done-row="${key}"]`)).filter(row => !row.hidden);
-        const doneCount = rows.filter(row => row.dataset.ready === 'true').length;
-        const complete = doneCount === rows.length;
-        $('[data-done-heading]').textContent = complete ? __('You’re all set', 'gpt3-ai-content-generator')
-            : sprintf(__('Almost there: %1$s of %2$s done', 'gpt3-ai-content-generator'), doneCount, rows.length);
-        $('[data-done-hero]').hidden = !complete;
-        const meter = $('[data-done-meter]');
-        meter.hidden = complete;
-        meter.style?.setProperty('--aipkit-setup-done', `${rows.length ? Math.round(doneCount / rows.length * 100) : 0}%`);
-        $('[data-done-note]').hidden = complete;
-        // Connected website setup: tested recipes for this site's plugins. A skipped read check starts with the safe first requests.
-        const next = $('[data-done-next]');
-        next.hidden = !(websiteGoal() && active);
-        $('[data-done-next-title]').textContent = sprintf(__('Try next in %s', 'gpt3-ai-content-generator'), assistant);
-        const readSkipped = !websiteReadConfirmed(active);
-        $('[data-done-first]').hidden = !readSkipped;
-        const recipes = $$('[data-done-recipe]');
-        recipes.forEach((recipe, index) => { recipe.hidden = readSkipped && index === recipes.length - 1 && recipes.length > 2; });
-        // Connected website setup: keep Done available after launching the assistant; activity has its own action.
+        const pending = state.assistants.find(usablePending);
+        const expired = !pending && state.assistants.some(item => item.state === 'pending' && item.setup !== false);
+        const blocked = deferredWebsite();
+        const connect = $('[data-done-connect]');
+        connect.hidden = !needsWebsite;
+        let title = single ? __('Website management', 'gpt3-ai-content-generator') : sprintf(__('%s is connected', 'gpt3-ai-content-generator'), assistant);
+        let detail = active?.access_level === 'read_only' ? sprintf(__('Read-only access to %s.', 'gpt3-ai-content-generator'), site)
+            : sprintf(__('Manage %s from your chats.', 'gpt3-ai-content-generator'), site);
+        if (needsWebsite) {
+            if (blocked) {
+                title = __('Your site needs a check', 'gpt3-ai-content-generator');
+                detail = sprintf(__('Review the connection issue for %s.', 'gpt3-ai-content-generator'), site);
+                connect.textContent = __('Review connection', 'gpt3-ai-content-generator');
+            } else if (pendingEmail) {
+                title = __('Check your inbox', 'gpt3-ai-content-generator');
+                detail = needsAI ? __('Follow the link in your email to continue setting up your tools.', 'gpt3-ai-content-generator')
+                    : sprintf(__('Follow the link in your email to connect %s.', 'gpt3-ai-content-generator'), site);
+                connect.textContent = __('Review email setup', 'gpt3-ai-content-generator');
+            } else if (pending) {
+                title = __('Waiting for approval', 'gpt3-ai-content-generator');
+                detail = sprintf(__('Approve access in %s, then check the connection.', 'gpt3-ai-content-generator'), assistantNames[pending.client_hint] || __('your app', 'gpt3-ai-content-generator'));
+                connect.textContent = __('Check approval', 'gpt3-ai-content-generator');
+            } else if (expired) {
+                title = __('Your setup link expired', 'gpt3-ai-content-generator');
+                detail = sprintf(__('Start again to approve access to %s.', 'gpt3-ai-content-generator'), site);
+                connect.textContent = __('Get a new link', 'gpt3-ai-content-generator');
+            } else {
+                title = __('No assistant connected', 'gpt3-ai-content-generator');
+                detail = sprintf(__('Choose which assistant can access %s.', 'gpt3-ai-content-generator'), site);
+                connect.textContent = __('Connect an assistant', 'gpt3-ai-content-generator');
+            }
+        }
+        row('website', website, title, detail, !!active);
+        const activity = $('[data-done-activity]');
+        activity.hidden = !active;
+        activity.textContent = home ? __('View activity', 'gpt3-ai-content-generator') : __('View website activity', 'gpt3-ai-content-generator');
         const finish = $('[data-action="finish"]');
-        finish.dataset.url = complete && websiteGoal() && active ? (home?.[1] || $('[data-done-activity]').href || '') : '';
-        // An open step finishes on the Dashboard, where the checklist stays until it is done.
-        finish.dataset.home = String(!complete);
-        // With a step open, Connect now is the main action; going to the Dashboard is secondary.
-        finish.classList.toggle('aipkit-setup__btn--ghost', !complete);
-        $('[data-done-activity]').hidden = !finish.dataset.url;
-        finish.textContent = !complete ? __('Go to Dashboard', 'gpt3-ai-content-generator')
-            : websiteGoal() && active ? (home ? sprintf(__('Open %s', 'gpt3-ai-content-generator'), home[0]) : __('View website activity', 'gpt3-ai-content-generator'))
-                : sprintf(__('Go to %s', 'gpt3-ai-content-generator'), moduleName(otherGoal()) || unique[0]);
+        finish.hidden = !home;
+        finish.dataset.url = home ? home[1] : '';
+        if (home) $('[data-finish-label]').textContent = sprintf(__('Open %s', 'gpt3-ai-content-generator'), home[0]);
+
+        $('[data-done-ai]').classList.toggle('aipkit-setup__btn--ghost', needsWebsite);
+        row('ai', needsAI && !(needsWebsite && pendingEmail && !blocked),
+            chatbot && forms ? __('Connect AI for your chatbot and AI forms', 'gpt3-ai-content-generator')
+                : chatbot ? __('Connect AI for your chatbot', 'gpt3-ai-content-generator') : __('Connect AI for your AI forms', 'gpt3-ai-content-generator'),
+            __('Use AI Puffer credits or your own API key.', 'gpt3-ai-content-generator'), false);
+        row('chatbot', chatbot && aiReady, live ? (single ? __('Chatbot', 'gpt3-ai-content-generator') : __('Your chatbot is live', 'gpt3-ai-content-generator'))
+            : state.results.has('chatbot') ? __('You tested your chatbot', 'gpt3-ai-content-generator') : __('Your chatbot is private', 'gpt3-ai-content-generator'),
+            live ? sprintf(__('Visitors can ask questions on %s.', 'gpt3-ai-content-generator'), site) : __('Visitors can’t see it until you add it to your site.', 'gpt3-ai-content-generator'));
+        $('[data-done-site]').hidden = !live;
+        $('[data-done-chatbot]').textContent = live ? __('Customize chatbot', 'gpt3-ai-content-generator') : __('Edit chatbot', 'gpt3-ai-content-generator');
+
+        const draft = created && state.formPreview?.primary;
+        row('forms', forms && aiReady, created ? state.formPreview?.title || __('AI form created', 'gpt3-ai-content-generator') : __('Choose your first form', 'gpt3-ai-content-generator'),
+            draft ? __('Saved on a draft page. Visitors can’t see it yet.', 'gpt3-ai-content-generator')
+                : created ? __('Find your form in AI Forms.', 'gpt3-ai-content-generator') : __('You haven’t created a form yet.', 'gpt3-ai-content-generator'));
+        const manage = $('[data-done-forms]');
+        manage.textContent = created ? __('Manage forms', 'gpt3-ai-content-generator') : __('Browse form templates', 'gpt3-ai-content-generator');
+        const preview = $('[data-done-preview]');
+        preview.hidden = !draft;
+        if (draft) preview.href = draft;
+        else preview.removeAttribute('href');
+
+        $('[data-done-next]').hidden = !(active && websiteReadConfirmed(active));
+        $('[data-done-next-title]').textContent = sprintf(__('Try next in %s', 'gpt3-ai-content-generator'), assistantNames[active?.client_hint] || __('your assistant', 'gpt3-ai-content-generator'));
+        $('[data-next-prompt]').textContent = ['standard', 'trusted'].includes(active?.access_level)
+            ? __('Write a welcome post for my site. Save it as a draft for review.', 'gpt3-ai-content-generator')
+            : __('Read my three most recent posts and suggest a topic for my next one.', 'gpt3-ai-content-generator');
+        const key = $('[data-done-key]');
+        key.hidden = !(aiReady && state.aiPower === 'key' && (chatbot || forms));
+        if (!key.hidden) key.textContent = sprintf(__('Your %s API key', 'gpt3-ai-content-generator'), keyProvider.selectedOptions[0].textContent.trim());
+        $('[data-action="add-tool"]').hidden = goalOrder.every(goal => state.goals.includes(goal));
+        $('[data-action="dashboard"]').classList.toggle('aipkit-setup__btn--ghost', waiting);
     }
 
     function firstResultStep() {
@@ -936,97 +1153,399 @@ if (root) {
         return firstSteps[otherGoal()] || 'done';
     }
 
+    // Lazy-load each dependency once, allowing a failed request to be retried.
+    const previewFiles = new Map();
+    function previewFile(url, css = false) {
+        if (previewFiles.has(url)) return previewFiles.get(url);
+        const promise = new Promise((resolve, reject) => {
+            const el = document.createElement(css ? 'link' : 'script');
+            if (css) { el.rel = 'stylesheet'; el.href = url; }
+            else el.src = url;
+            el.onload = resolve;
+            el.onerror = () => {
+                el.remove();
+                previewFiles.delete(url);
+                reject(new Error(__('The chatbot preview could not load. Try again.', 'gpt3-ai-content-generator')));
+            };
+            document.head.appendChild(el);
+        });
+        previewFiles.set(url, promise);
+        return promise;
+    }
+
+    async function previewRuntime() {
+        if (!config.chatAssets) return;
+        const { css, markdown, js } = config.chatAssets;
+        await Promise.all([previewFile(css, true), window.markdownit || previewFile(markdown)]);
+        if (!window.aipkit_initializeChatInstance) await previewFile(js);
+    }
+
     // The real chatbot (the Chatbot module's widget), loaded for the connection chosen in this setup.
     let chatLoads = 0, chatNode = null;
     const chatRecord = () => chatNode && window.aipkitChatInstances?.[chatNode.id];
+    let introTimer, stopPreparation, introDone = false;
+
+    function endChatIntro() {
+        clearTimeout(introTimer);
+        introDone = true;
+    }
+    function scheduleChatIntro() {
+        clearTimeout(introTimer);
+        const record = chatRecord();
+        if (introDone || !state.chatWidget || state.step !== 'try-chat' || !record || record.config.directVoiceMode
+            || pageGone || document.visibilityState === 'hidden') return;
+        // A cached widget resumes before Continue finishes. Check busy state when the timer fires.
+        introTimer = setTimeout(() => {
+            if (!introDone && !state.busy && record === chatRecord() && !record.state.isPopupOpen) record.instance.openPopup();
+        }, window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 1200);
+    }
     function pauseChatWidget() {
         chatLoads++;
+        stopPreparation?.();
+        clearTimeout(introTimer);
         chatRecord()?.lifecycle?.suspend();
         // A load still in flight must not initialize a hidden chatbot after leaving the step.
         if (!state.chatWidget) { $('[data-chat-widget]').innerHTML = ''; chatNode = null; }
     }
+    function renderChatDetails(details = {}) {
+        const rows = $$('[data-chat-detail]');
+        rows.forEach(row => {
+            const html = details[row.dataset.chatDetail] || '';
+            row.querySelector('span').innerHTML = html;
+            row.hidden = !html;
+        });
+        $('.aipkit-setup__chat-details').hidden = !rows.some(row => !row.hidden);
+    }
     function resetChatWidget() {
         pauseChatWidget();
         state.chatWidget = '';
+        state.welcome = '';
+        state.publication = null;
+        botError('');
+        $('[data-action="publish-bot"]').disabled = true;
         chatNode = null;
         $('[data-chat-widget]').innerHTML = '';
-        const basicsNotice = $('[data-chat-basics]');
-        if (basicsNotice) basicsNotice.hidden = true;
+        renderChatDetails();
     }
     function chatStatus(message, failed = false) {
         $('[data-chat-message]').textContent = message;
         $('[data-chat-status]').hidden = !message;
+        renderPublication(failed);
         $('[data-action="load-chat"]').hidden = !failed;
     }
 
-    async function loadChatWidget(force = false) {
+    // The header spans the WordPress content area. Keep the panel below it and
+    // translate viewport coordinates back to the widget's reserved column.
+    function beginChatDrag({ width, height }) {
+        if (!window.matchMedia('(min-width: 901px) and (pointer: fine)').matches) return null;
+        const header = $('.aipkit-setup__brand').getBoundingClientRect();
+        const origin = $('[data-chat-widget]').getBoundingClientRect();
+        const minTop = header.bottom + 8;
+        const maxTop = Math.max(minTop, origin.top, window.innerHeight - height - 8);
+        return (top, left) => ({
+            top: Math.min(Math.max(top, minTop), maxTop) - origin.top,
+            left: Math.min(Math.max(left, header.left + 8), header.right - width - 8) - origin.left,
+        });
+    }
+
+    // One deadline from Continue. If the widget itself is slow, return to its normal loading state.
+    function prepareChat(deadline) {
+        const step = $('.aipkit-setup__chat-step');
+        step.inert = true;
+        root.dataset.preparing = 'reading';
+        return new Promise(resolve => {
+            const timer = setTimeout(() => stopPreparation(), deadline - Date.now());
+            stopPreparation = () => {
+                clearTimeout(timer);
+                stopPreparation = null;
+                delete root.dataset.preparing;
+                step.inert = false;
+                if (document.activeElement === preparation) $('[data-chat-title]').focus({ preventScroll: true });
+                resolve(null);
+            };
+        });
+    }
+
+    function applyWelcome(widget, settings, copy) {
+        // The shortcode renders the header and launcher before the chat runtime starts.
+        if (copy.title) {
+            settings.headerName = copy.title;
+            const title = widget.querySelector('.aipkit_header_name');
+            if (title) title.textContent = copy.title;
+        }
+        if (copy.hint) {
+            settings.popupLabelText = copy.hint;
+            const hint = widget.querySelector('.aipkit_popup_hint_text');
+            if (hint) hint.textContent = copy.hint;
+        }
+        settings.text.initialGreeting = copy.greeting;
+        settings.text.initialSubgreeting = copy.intro;
+        settings.starters = copy.questions;
+        state.welcome = copy.id;
+    }
+
+    async function loadChatWidget({ force = false, prepareUntil = 0 } = {}) {
         const box = $('[data-chat-widget]');
         if (!force && state.chatWidget && state.chatWidget === state.chatModel) {
-            chatRecord()?.lifecycle?.resume();
+            const record = chatRecord();
+            if (!introDone && record) record.config.popupLabelEnabled = !!box.querySelector('.aipkit_popup_hint');
+            record?.lifecycle?.resume();
+            scheduleChatIntro();
             return;
         }
         resetChatWidget();
+        const fallback = prepareUntil > Date.now() ? prepareChat(prepareUntil) : null;
         const load = ++chatLoads;
         const model = state.chatModel;
         const current = () => load === chatLoads && state.step === 'try-chat' && state.chatModel === model;
-        chatStatus(__('Loading your chatbot…', 'gpt3-ai-content-generator'));
+        if (!force) chatStatus(__('Loading your chatbot…', 'gpt3-ai-content-generator'));
         try {
-            const data = await setup('chat_widget');
+            const [data] = await Promise.all([setup('chat_widget'), previewRuntime()]);
             if (!current()) return;
-            box.innerHTML = data.html || '';
-            const chat = box.querySelector('.aipkit_chat_container');
-            if (!chat || typeof window.aipkit_initializeChatInstance !== 'function') throw new Error(__('Your chatbot could not be shown. Open it in Chatbots instead.', 'gpt3-ai-content-generator'));
-            const basicsNotice = $('[data-chat-basics]');
-            if (basicsNotice) basicsNotice.hidden = !data.basics;
-            if (data.basics && Array.isArray(data.questions)) {
-                const config = JSON.parse(chat.getAttribute('data-config') || '{}');
-                config.starters = data.questions.filter(question => typeof question === 'string').slice(0, 3);
-                chat.setAttribute('data-config', JSON.stringify(config));
+            // Choose once before initializing. No response can replace a visible conversation or starter.
+            let welcome = data.welcome;
+            const budget = prepareUntil - Date.now();
+            if (fallback && stopPreparation && budget >= 1000 && welcome?.canGenerate) {
+                root.dataset.preparing = 'writing';
+                const refined = await Promise.race([
+                    fallback,
+                    setup('chat_welcome', { version: welcome.id, budget_ms: budget }).catch(() => null),
+                ]);
+                if (!current()) return;
+                if (refined?.id && Date.now() < prepareUntil && stopPreparation) welcome = refined;
             }
+            box.innerHTML = data.html || '';
+            const widget = box.querySelector('.aipkit_popup_wrapper');
+            const chat = widget?.querySelector('.aipkit_chat_container');
+            if (!chat || typeof window.aipkit_initializeChatInstance !== 'function') throw new Error(__('Your chatbot could not be shown. Open it in Chatbots instead.', 'gpt3-ai-content-generator'));
+            const settings = JSON.parse(widget.getAttribute('data-config') || '{}');
+            // Use the bot's own welcome text without reading or consuming visitor dismissal history.
+            settings.popupLabelFrequency = 'always';
+            settings.popupLabelMode = 'always';
+            settings.popupLabelAutoHideSeconds = 0;
+            if (welcome?.id) applyWelcome(widget, settings, welcome);
+            widget.setAttribute('data-config', JSON.stringify(settings));
             chatNode = chat;
+            widget.addEventListener('focusin', endChatIntro);
+            // Fade in place. A quick reopen can interrupt the fade and skip popupClosed.
+            const resetPosition = () => chat._aipkitPopupDrag?.resetPosition();
+            chat.addEventListener('aipkit:popupClosed', resetPosition);
+            chat.addEventListener('aipkit:popupOpened', () => { resetPosition(); endChatIntro(); });
+            chat._aipkitPopupHost = {
+                beginDrag: beginChatDrag,
+                focusAfterClick(event, target) {
+                    if (event.detail === 0) target?.focus({ preventScroll: true });
+                },
+                dismissHint() {
+                    endChatIntro();
+                    chatRecord().config.popupLabelEnabled = false;
+                },
+            };
             // Keep the first-result metric tied to a completed reply, never a failed submission.
             chat.addEventListener('aipkit:messageReceived', () => { state.results.add('chatbot'); void setup('chat_result').catch(() => {}); }, { once: true });
-            await window.aipkit_initializeChatInstance(chat);
+            await window.aipkit_initializeChatInstance(widget);
             if (!current()) return;
-            if (!chat.classList.contains('aipkit-initialized')) throw new Error(__('Your chatbot could not be shown. Try again or open it in Chatbots.', 'gpt3-ai-content-generator'));
+            if (!widget.classList.contains('aipkit-initialized')) throw new Error(__('Your chatbot could not be shown. Try again or open it in Chatbots.', 'gpt3-ai-content-generator'));
             state.chatWidget = model;
+            state.publication = data.publication;
+            if (data.publication?.enabled) state.saved.add('chatbot');
+            else state.saved.delete('chatbot');
+            renderChatDetails(data.details);
             chatStatus('');
+            renderToolNavigation();
+            stopPreparation?.();
+            scheduleChatIntro();
         } catch (error) {
             if (!current()) return;
+            $('.aipkit-setup__chat-step').classList.remove('is-chat-intro');
             resetChatWidget();
             chatStatus(error.message, true);
         }
     }
 
-    async function leave(op, button, destination) {
-        await busy(button, async () => {
-            const data = await setup(op);
-            window.location.assign(destination || data.url || config.dashboardUrl);
+    let finishRequest = null;
+    let navigating = false;
+    // A regular page request carries the save. Never send the nonce to an external destination.
+    function openDashboard(destination) {
+        if (navigating) return;
+        const url = new URL(destination, window.location.href);
+        if (url.origin !== new URL(config.dashboardUrl).origin) return;
+        navigating = true;
+        showError('');
+        // Escape/Stop can cancel a navigation without firing pagehide.
+        setTimeout(() => { navigating = false; }, 1500);
+        if (config.finished) {
+            window.location.assign(destination);
+            return;
+        }
+        const form = $('[data-finish-form]');
+        form.action = destination;
+        form.elements.aipkit_finish.value = config.finishNonce;
+        form.submit();
+    }
+
+    function openAssistant(button) {
+        if (button.hidden || navigating || state.busy || finishRequest) return;
+        let tab;
+        try { tab = window.open(button.dataset.url, '_blank'); } catch (_) { /* Handled below. */ }
+        if (!tab) {
+            showError(__('Your browser blocked the assistant tab. Allow popups and try again, or choose View activity.', 'gpt3-ai-content-generator'));
+            return;
+        }
+        tab.opener = null;
+        showError('');
+        if (config.finished) return;
+        const nonce = config.finishNonce;
+        finishRequest = post('aipkit_onboarding', { _wpnonce: config.nonce, op: 'finish', aipkit_finish: nonce }, true)
+            .then(data => {
+                if (nonce === config.finishNonce) {
+                    config.finished = true;
+                    if (state.step === 'done' && $('[data-done-note]').getAttribute('role') === 'alert') renderSummary();
+                }
+                if (data.changed) reportProgress();
+            })
+            .catch(() => {
+                if (state.step === 'done' && nonce === config.finishNonce) {
+                    renderSummary(__('Your assistant opened. Choose Go to dashboard to try saving again.', 'gpt3-ai-content-generator'));
+                    window.scrollTo?.(0, 0);
+                }
+            })
+            .finally(() => { finishRequest = null; });
+        return finishRequest;
+    }
+
+    function showTemplate(section, data, focus = false) {
+        state.formPreview = data;
+        section.querySelector('[data-templates]').hidden = true;
+        const result = section.querySelector('[data-template-result]');
+        result.querySelector('[data-result-message]').textContent = data.message;
+        [['primary', data.primary, data.primaryLabel], ['secondary', data.secondary, data.secondaryLabel]].forEach(([key, url, label]) => {
+            const link = result.querySelector(`[data-result-${key}]`);
+            link.hidden = !url;
+            if (url) { link.href = url; link.textContent = label; }
+        });
+        result.hidden = false;
+        section.querySelector('h1').textContent = __('Form created', 'gpt3-ai-content-generator');
+        if (focus) (result.querySelector('[data-result-primary]:not([hidden])') || section.querySelector('[data-next-tool]')).focus();
+    }
+
+    async function createTemplate(trigger) {
+        const section = trigger.closest('.aipkit-setup__step');
+        const data = await busy(trigger, async () => {
+            $('[data-form-name]').textContent = trigger.querySelector('strong').textContent;
+            beginPreparation('form');
+            try {
+                return await setup('template', { template: trigger.dataset.template });
+            } finally {
+                delete root.dataset.preparing;
+            }
+        });
+        if (!data) {
+            trigger.focus({ preventScroll: true });
+            return;
+        }
+        state.saved.add('forms');
+        renderToolNavigation();
+        showTemplate(section, data, true);
+    }
+
+    // Only one launch owns the progress indicator and the reserved browser tab.
+    // A replacement may reuse an in-flight pairing, but never navigate the previous tab.
+    let launch = null;
+    let pairing = null;
+    let assistantView = null;
+
+    function cancelLaunch() {
+        if (!launch) return;
+        launch.button.removeAttribute('aria-busy');
+        launch.tab?.close();
+        launch = null;
+    }
+
+    function chooseAssistant(client) {
+        cancelLaunch();
+        clearSetupCopies();
+        showError('');
+        Object.assign(state, {
+            assistant: client, assistantChoosing: !client, assistantFailed: '',
+            assistantAwaiting: '', popupBlocked: false,
         });
     }
 
-    // Shared creation result for AI form templates and the blog automation form.
-    async function createTemplate(template, trigger, fields = {}) {
-        const section = trigger.closest('.aipkit-setup__step');
-        await busy(trigger, async () => {
-            const data = await setup('template', { template, ...fields });
-            state.saved.add(template === 'auto_blog' ? 'auto' : 'forms');
-            section.querySelectorAll('[data-templates], [data-template-options]').forEach((el) => { el.hidden = true; });
-            section.querySelector('[data-template-skip]').hidden = true;
-            const result = section.querySelector('[data-template-result]');
-            result.querySelector('[data-result-message]').textContent = data.message;
-            [['primary', data.primary, data.primaryLabel], ['secondary', data.secondary, data.secondaryLabel]].forEach(([key, url, label]) => {
-                const link = result.querySelector(`[data-result-${key}]`);
-                link.hidden = !url;
-                if (url) { link.href = url; link.textContent = label; }
-            });
-            result.hidden = false;
-            result.querySelector('[data-result-primary]:not([hidden]), [data-action="done"]').focus();
+    function loadAssistants() {
+        if (!websiteFlow() || root.dataset.websiteReady !== 'true' || deferredWebsite()) return;
+        const request = assistantRequest('view').catch(error => {
+            if (assistantView === request && state.step === 'connect' && websiteFlow()) showError(error.message);
+        }).finally(() => {
+            if (assistantView === request) assistantView = null;
         });
+        assistantView = request;
+    }
+
+    async function startAssistant(client, button, retry = false) {
+        if (state.busy || !websiteFlow() || state.step !== 'connect' || deferredWebsite()
+            || root.dataset.cloud !== 'connected' || root.dataset.websiteReady !== 'true'
+            || connectedAssistant() || launch?.client === client) return;
+        if (!retry) chooseAssistant(client);
+
+        const attempt = { client, button, tab: null };
+        launch = attempt;
+        button.setAttribute('aria-busy', 'true');
+        try {
+            attempt.tab = window.open('', '_blank');
+            if (attempt.tab) attempt.tab.opener = null;
+        } catch (_) { /* Keep the signed link available on the selected button. */ }
+        renderPower();
+        // A new tab can interrupt smooth scrolling. Leave the status in view before focus returns.
+        revealAssistant(Boolean(attempt.tab));
+        try {
+            // An early click joins the existing checks; it cannot authorize a blocked site.
+            if (pendingGoals || checkRequest || assistantView) await Promise.all([pendingGoals, checkRequest, assistantView]);
+            // Finish any earlier write before consulting its updated list of pending links.
+            if (pairing) await pairing.catch(() => { /* Its error belongs to the previous choice. */ });
+            if (launch !== attempt || state.connectionCheck !== 'passed' || deferredWebsite() || connectedAssistant()) return;
+
+            // Reopening a pending assistant is local. Only an explicit retry replaces a bad ticket.
+            const pending = pendingFor(client);
+            let url = pending?.connect_url;
+            if (!url || retry) {
+                const fields = { client };
+                if (state.pendingAccess) fields.access_level = state.pendingAccess;
+                pairing = assistantRequest('connect', fields).finally(() => { pairing = null; });
+                const data = await pairing;
+                if (launch !== attempt || state.connectionCheck !== 'passed' || deferredWebsite() || connectedAssistant()) return;
+                url = data.pair?.connect_url || pendingFor(client)?.connect_url;
+            }
+            const link = handoff(url, client);
+            rememberSetup(pendingFor(client)?.grant_id);
+            if (attempt.tab && !attempt.tab.closed) {
+                attempt.tab.location.replace(link);
+                attempt.tab = null;
+            } else {
+                state.popupBlocked = true;
+            }
+            state.assistantFailed = '';
+        } catch (error) {
+            if (launch === attempt && state.connectionCheck === 'passed') {
+                state.assistantFailed = error.message || __('Something went wrong. Try again.', 'gpt3-ai-content-generator');
+            }
+        } finally {
+            if (launch === attempt) {
+                cancelLaunch();
+                state.assistantChoosing = false;
+                renderPower();
+                if (retry && button.hidden) $('[data-assistant="' + choiceFor(client) + '"]').focus({ preventScroll: true });
+            }
+        }
     }
 
     const actions = {
-        start: () => go('goals'),
+        'add-tool': () => {
+            state.goals = [];
+            renderGoals();
+            go('goals');
+        },
+        'next-prompt': (button) => copySetupText(button, $('[data-next-prompt]').textContent.trim()),
         back: (button) => {
             if (state.step === 'connect' && state.aiChoice && !deferredWebsite()) {
                 return busy(button, async () => {
@@ -1038,51 +1557,74 @@ if (root) {
                     go('connect');
                 });
             }
-            go(state.step === 'connect' && state.websiteReturn ? 'done' : backTo[state.step] || 'welcome');
-        },
-        skip: (button) => leave(state.step === 'done' ? 'finish' : 'skip', button, state.step === 'done' && $('[data-action="finish"]').dataset.home === 'true' ? config.dashboardUrl : undefined),
-        finish: (button) => {
-            if (state.busy) return;
-            if (button.dataset.home === 'true') return leave('finish', button, config.dashboardUrl);
-            if (!button.dataset.url) return leave('finish', button);
-            // Reserve a tab during the click, but only launch after completion is saved. This tab stays on Done,
-            // where View website activity and the recipes remain one click away.
-            let tab;
-            try { tab = window.open('', '_blank'); } catch (_) { /* Explain blocked popups below. */ }
-            if (!tab) {
-                showError(__('Your browser blocked the assistant tab. Allow popups and try again, or choose Website activity.', 'gpt3-ai-content-generator'));
+            if (state.step.startsWith('try-')) {
+                const previous = adjacentTool(-1);
+                if (previous) { go(firstSteps[previous]); return; }
+                window.history?.replaceState(null, '', state.aiChoice ? '#ai' : '#connect');
+                go('connect');
                 return;
             }
-            tab.opener = null;
-            return busy(button, async () => {
-                try {
-                    await setup('finish');
-                    tab.location.replace(button.dataset.url);
-                } catch (error) { tab.close(); throw error; }
-            });
+            go(state.websiteReturn ? 'done' : 'goals');
         },
-        'done-open': (button) => leave('finish', button, button.href),
-        done: () => go('done'),
-        'save-goals': (button) => busy(button, async () => {
-            state.goals = (await setup('goals', { goals: state.goals })).goals;
-            Object.assign(state, { websiteLater: false, websiteReturn: false, aiChoice: false });
+        skip: button => busy(button, async () => {
+            cancelLaunch();
+            const data = await setup('skip');
+            window.location.assign(data.url || config.dashboardUrl);
+        }),
+        dashboard: () => openDashboard(config.dashboardUrl),
+        finish: openAssistant,
+        'done-open': button => openDashboard(button.href),
+        done: (button) => {
+            const next = () => go(firstSteps[adjacentTool(1)] || 'done');
+            if (state.step === 'try-chat' && state.chatWidget && state.welcome && !state.saved.has('chatbot')) {
+                return changeBot(button, 'defer_bot', next);
+            }
+            next();
+        },
+        'save-goals': async () => {
+            if (state.busy || state.step !== 'goals' || !state.goals.length) return;
+            const goals = goalOrder.filter(goal => state.goals.includes(goal));
+            Object.assign(state, {
+                goals, websiteLater: false, websiteReturn: false, aiChoice: false, power: state.aiPower,
+                assistant: '', pendingAccess: '', assistantChoosing: false, assistantAwaiting: '', assistantFailed: '',
+                popupBlocked: false, linkGrants: [],
+            });
             window.history?.replaceState(null, '', '#connect');
             go('connect');
-            if (websiteFlow() && root.dataset.websiteReady === 'true' && !deferredWebsite()) await assistantRequest('view');
-        }),
+            // Back can change the selection during a save. Serialize writes and ignore superseded requests.
+            const current = () => state.goals === goals && state.step === 'connect';
+            const save = async () => {
+                if (finishRequest) await finishRequest;
+                const saved = await setup('goals', { goals });
+                config.finished = false;
+                config.finishNonce = saved.finishNonce;
+            };
+            const request = (pendingGoals ? pendingGoals.then(() => current() && save()) : save()).catch(error => {
+                if (current()) throw error;
+            });
+            pendingGoals = request;
+            loadAssistants();
+            try {
+                await request;
+            } catch (error) {
+                go('goals');
+                showError(error.message);
+            } finally {
+                if (pendingGoals === request) pendingGoals = null;
+            }
+        },
         power: (button) => {
             accountEmail.cancel();
+            if (button.dataset.power !== 'key') cancelKeyCheck();
             state.power = button.dataset.power;
             state.aiPower = state.power;
-            if (state.power !== 'key') keyRequest = null;
             renderPower();
-            if (state.power === 'key') return loadProviderKey();
         },
-        cloud: (button) => busy(button, async () => {
+        cloud: (button) => {
+            // Disabled inputs skip browser validation, so check before busy() locks the controls.
             if (!$('[data-cloud-email-field]').hidden && !field('cloud_email').reportValidity()) return;
-            await connectCloud();
-        }),
-        'check-email': (button) => busy(button, () => connectCloud(true)),
+            return busy(button, () => connectCloud({ signup: true }));
+        },
         // Check your inbox: each button reuses what the account already has, so nothing new talks to Cloud or Freemius.
         'inbox-confirm': (button) => busy(button, checkEmailConfirmation),
         'inbox-resend': (button) => {
@@ -1091,7 +1633,7 @@ if (root) {
                 return accountEmail.resendEmail(button, $('[data-inbox-note]'), root.dataset.resendEmailUrl);
             }
             return busy(button, async () => {
-                try { await connectCloud(); } catch (error) { inboxNote(error.message, 'bad'); return; }
+                try { if (!(await connectCloud()).pendingEmail) return; } catch (error) { inboxNote(error.message, 'bad'); return; }
                 inboxNote(sprintf(__('Sent again to %s.', 'gpt3-ai-content-generator'), $('[data-inbox-email]').textContent), 'ok');
             });
         },
@@ -1107,164 +1649,165 @@ if (root) {
                 updateCloud(data);
             }
             root.dataset.inboxEditing = 'true';
-            if (root.dataset.cloud === 'connected' && edit && !edit.hidden) edit.click();
-            else field('cloud_email').focus?.();
+            if (edit && !edit.hidden && !$('[data-cloud-account-controls]').hidden) edit.click();
+            else if (!$('[data-cloud-email-field]').hidden) field('cloud_email').focus();
+            else $('[data-cloud-manage-email]').focus();
         },
-        'inbox-back': () => { root.dataset.inboxEditing = 'false'; },
-        // Website setup: the fine-print link opens the same "What information do we collect?" details.
-        'privacy-toggle': (button) => {
-            const details = root.querySelector('[data-cloud-show="none"] details');
-            if (!details) return;
-            details.open = !details.open;
-            button.setAttribute('aria-expanded', String(details.open));
-            button.textContent = details.open ? __('Hide what we collect', 'gpt3-ai-content-generator') : __('What we collect', 'gpt3-ai-content-generator');
+        'inbox-back': () => {
+            field('cloud_email').value = $('[data-inbox-email]').textContent;
+            root.dataset.inboxEditing = 'false';
+            $('[data-action="inbox-change"]').focus();
         },
         'retry-cloud': (button) => busy(button, () => connectCloud()),
         'disconnect-cloud': (button) => busy(button, async () => {
             const data = await setup('cloud_disconnect');
             updateCloud(data);
         }),
-        key: (button) => keyRequest ? undefined : busy(button, async () => {
-            const provider = field('provider').value;
-            const apiKey = field('api_key').value.trim();
-            const providerLabel = field('provider').selectedOptions[0].textContent;
-            const message = $('[data-key-message]');
-            message.hidden = true;
-            state.keyReady = false;
-            renderPower();
-            await post('aipkit_provider_connection', { _ajax_nonce: config.syncNonce, operation: 'connect', provider, api_key: apiKey });
-            if (field('provider').value !== provider || field('api_key').value.trim() !== apiKey) return;
-            providerKeys.set(provider, apiKey);
-            state.keyReady = true;
-            message.querySelector('span').textContent = sprintf(__('Key works. %s is ready to use.', 'gpt3-ai-content-generator'), providerLabel);
-            message.hidden = false;
-            renderPower();
-        }),
-        // Website-only finishes on Done. With other tools picked, they come next: straight to the first one when
-        // Cloud already works, otherwise to the AI choices. Website stays open on the setup checklist.
+        key: checkKey,
+        // A deferred website stays on the checklist. Other tools share one AI choice.
         'website-later': (button) => busy(button, async () => {
+            cancelLaunch();
+            pauseLinkCheck();
             await setup('website_later', { later: 'yes' });
             state.websiteLater = true;
             if (!otherGoal() || state.websiteReturn) { go('done'); return; }
             accountEmail.cancel();
-            await showAIChoice();
+            showAIChoice();
         }),
         // Done checklist: Connect now returns to the website step; a site that can't connect from here opens Settings.
-        'website-connect': (button) => deferredWebsite() ? leave('finish', button, button.href) : busy(button, async () => {
-            if (state.websiteLater) await setup('website_later', { later: '' });
+        'website-connect': async (button) => {
+            if (deferredWebsite()) return openDashboard(button.href);
+            // Keep a quick second "Do this later" behind the write it reverses.
+            const clearLater = state.websiteLater && setup('website_later', { later: '' });
+            if (clearLater) pendingGoals = clearLater;
             state.websiteLater = false;
             state.aiChoice = false;
             window.history?.replaceState(null, '', '#website');
             state.websiteReturn = Boolean(otherGoal());
             go('connect');
-            // Like the first entry: read this site's assistants, which may have changed since.
-            if (websiteFlow() && root.dataset.websiteReady === 'true') await assistantRequest('view');
-        }),
-        // While ChatGPT waits, switch to Claude (and back) with a new link, opened by this click.
-        'assistant-switch': () => {
-            const form = $('[data-onboarding-assistant]');
-            const other = form.querySelector(`[data-assistant="${state.assistant === 'claude' ? 'chatgpt' : 'claude'}"]`);
-            if (!other || typeof form.requestSubmit !== 'function') { state.assistantChoosing = true; renderPower(); return; }
-            form.requestSubmit(other);
-        },
-        'writing-mode': (button) => {
-            if (state.goals.includes('write') && writingSteps.includes(state.step) && writingSteps.includes(button.dataset.writingStep)) go(button.dataset.writingStep);
-        },
-        'check-connection': (button) => busy(button, checkConnection),
-        'check-assistant': (button) => busy(button, checkAssistant),
-        // Try again or Start again: the same assistant, a fresh connection, with the tab opened by this click.
-        'assistant-again': () => {
-            const form = $('[data-onboarding-assistant]');
-            const button = form.querySelector(`[data-assistant="${state.assistant}"]`);
-            if (!button || typeof form.requestSubmit !== 'function') { state.assistantChoosing = true; renderPower(); return; }
-            form.requestSubmit(button);
-        },
-        'assistant-choose': () => {
-            Object.assign(state, { assistant: '', assistantChoosing: true, assistantFailed: '', assistantNotYet: false, assistantAwaiting: '', assistantOpened: false });
-            renderPower();
-        },
-        // Reserve the tab during the click; navigate only after the copy actually succeeds.
-        'copy-open-assistant': (button) => busy(button, async () => {
-            const copy = navigator.clipboard?.writeText;
-            if (typeof copy !== 'function') { showError(__('Copying failed. Select the text and copy it yourself.', 'gpt3-ai-content-generator')); return; }
-            const tab = button.dataset.url && typeof window.open === 'function' ? window.open('', '_blank') : null;
-            if (tab) tab.opener = null;
-            try {
-                await navigator.clipboard.writeText($('[data-website-prompt]').textContent.trim());
-                if (tab) tab.location.replace(button.dataset.url);
-                else {
-                    button.textContent = __('Copied', 'gpt3-ai-content-generator');
-                    if (button.dataset.url) showError(__('Prompt copied. Open your assistant and paste it there.', 'gpt3-ai-content-generator'));
-                }
-            } catch (error) {
-                tab?.close();
-                showError(__('Copying failed. Select the text and copy it yourself.', 'gpt3-ai-content-generator'));
+            loadAssistants();
+            if (clearLater) {
+                try { await clearLater; }
+                catch (error) { if (state.step === 'connect') showError(error.message); }
+                finally { if (pendingGoals === clearLater) pendingGoals = null; }
             }
+        },
+        'check-connection': button => buttonProgress(button, async () => {
+            showError('');
+            await checkConnection();
         }),
-        'copy-website-prompt': (button) => busy(button, async () => {
-            try {
-                if (typeof navigator.clipboard?.writeText !== 'function') throw new Error('clipboard_unavailable');
-                await navigator.clipboard.writeText($('[data-website-prompt]').textContent.trim());
-                showSetupCopied(button);
-            } catch (error) { showError(__('Copying failed. Select the text and copy it yourself.', 'gpt3-ai-content-generator')); }
-        }),
+        'check-assistant': button => !button.hidden && pollAssistantLink(linkWatch.grant, true),
+        'assistant-add': button => startAssistant(button.dataset.assistant, button),
+        'assistant-again': button => startAssistant(state.assistant, button, true),
+        'copy-website-prompt': (button) => {
+            if (verification.status === 'timeout' && verification.grant === connectedAssistant()?.grant_id) void checkWebsiteRead('retry');
+            return copySetupText(button, $('[data-website-prompt]').textContent.trim());
+        },
         'after-connect': (button) => busy(button, async () => {
             const website = websiteFlow();
             if (website) {
                 if (deferredWebsite() || !websiteVerificationVisible()) return;
+                if (pendingGoals) await pendingGoals;
                 // Back from Done, the other tools are already set up: never redo their AI connection.
-                await refreshWebsiteAllowance();
                 if (!otherGoal() || state.websiteReturn) { go('done'); return; }
-                await showAIChoice();
+                showAIChoice();
                 return;
             }
-            if (state.power === 'cloud') {
-                const data = await connectCloud(false, true);
-                // The website is connected but Cloud can't run AI yet (credits or models): show the AI choices and why.
-                if (!data.ready) { if (website) state.websiteLater = true; return; }
+            const prepareUntil = firstResultStep() === 'try-chat' && !state.saved.has('chatbot') ? Date.now() + 3000 : 0;
+            // Show the same panel from the click through widget setup. Keep the provider form intact for retries.
+            if (prepareUntil) beginPreparation('connecting');
+            try {
+                if (state.power === 'cloud') {
+                    const data = await connectCloud({ selectAI: true });
+                    // The website is connected but Cloud can't run AI yet (credits or models): show the AI choices and why.
+                    if (!data.ready) return;
+                }
+                else if (state.power === 'key') {
+                    if (!state.keyReady) throw new Error(__('Check your API key before continuing.', 'gpt3-ai-content-generator'));
+                    try {
+                        useConnection(await setup('use_key', { provider: keyProvider.value }));
+                    } catch (error) {
+                        // Another tab can change the stored credential or model after verification.
+                        if (!['saved_key_missing', 'key_changed', 'no_default', 'no_models'].includes(error.data?.code)) throw error;
+                        keyError = keyIssue(error.data.code);
+                        return;
+                    }
+                }
+                else if (state.power === 'later') {
+                    // Remember this choice on reload without changing the site's provider.
+                    await setup('ai_later');
+                }
+                // Cloud connect already registers the site; the optional updates box covers the other paths.
+                if (state.power !== 'cloud' && !state.updatesSent && field('updates')?.checked && !$('[data-updates-optin]').hidden) {
+                    const result = await setup('updates', { marketing: 'yes' });
+                    if (!['confirmed', 'pending'].includes(result.status)) {
+                        throw new Error(__('We couldn’t confirm your email signup. Try again or uncheck the email option to continue.', 'gpt3-ai-content-generator'));
+                    }
+                    state.updatesSent = true;
+                    $('[data-updates-pending]').hidden = result.status !== 'pending';
+                }
+                // Only Continue starts personalization. Restoring a preview or navigating Back never does.
+                go(firstResultStep(), { prepareUntil });
+            } finally {
+                // Connection failed or needs attention. Return to the existing provider form.
+                if (root.dataset.preparing === 'connecting') {
+                    const restoreFocus = document.activeElement === preparation;
+                    delete root.dataset.preparing;
+                    if (restoreFocus) $('[data-connect-title]').focus({ preventScroll: true });
+                }
             }
-            else if (state.power === 'key') {
-                if (!state.keyReady) throw new Error(__('Check your API key before continuing.', 'gpt3-ai-content-generator'));
-                useConnection(await setup('use_key', { provider: field('provider').value }));
-            }
-            // Cloud connect already registers the site; the optional updates box covers the other paths.
-            if (state.power !== 'cloud' && field('updates')?.checked && !state.updatesSent) {
-                state.updatesSent = true;
-                await setup('updates').catch(() => {});
-            }
-            go(firstResultStep());
         }),
-        'save-product': (button) => busy(button, async () => {
-            if (!state.product) return;
-            const data = await setup('save_product', state.product);
-            state.saved.add('products');
-            state.product = null;
-            $('[data-product-replaces]').hidden = true;
-            $('[data-product-title]').textContent = data.message;
-            button.hidden = true;
-            const link = $('[data-product-edit]');
-            link.href = data.editUrl;
-            link.hidden = false;
-        }),
-        'retry-website-verification': () => checkWebsiteRead('retry'),
-        'copy-assistant-setup': async (button) => {
-            try { await navigator.clipboard.writeText(button.dataset.mcpCopy); showSetupCopied(button); }
-            catch (_) { showError(__('Copying failed. Select the text and copy it yourself.', 'gpt3-ai-content-generator')); }
-        },
-        'copy-product': (button) => {
-            const text = button.closest('[data-product-result]').dataset.text || '';
-            navigator.clipboard?.writeText(text).then(() => { button.textContent = __('Copied', 'gpt3-ai-content-generator'); }, () => showError(__('Copying failed. Select the text and copy it yourself.', 'gpt3-ai-content-generator')));
-        },
-        'load-chat': () => loadChatWidget(true),
-        'publish-bot': (button) => busy(button, async () => {
-            await setup('publish_bot');
-            state.saved.add('chatbot');
-            const item = $('[data-bot-visibility] span');
-            item.textContent = __('Live on your site as a chat bubble', 'gpt3-ai-content-generator');
-            button.hidden = true;
-            button.nextElementSibling.textContent = __('Continue', 'gpt3-ai-content-generator');
-        }),
+        'retry-website-verification': (button) => buttonProgress(button, () => checkWebsiteRead('retry')),
+
+        'load-chat': (button) => buttonProgress(button, () => loadChatWidget({ force: true })),
+        'publish-bot': (button) => changeBot(button, 'publish_bot'),
+        'undo-bot': (button) => changeBot(button, 'undo_bot'),
     };
+
+    function botError(message, data) {
+        if (data?.welcomeSaved) state.welcome = '';
+        const error = $('[data-bot-error]');
+        error.textContent = message;
+        error.hidden = !message;
+        if (message) error.scrollIntoView?.({ block: 'nearest' });
+    }
+
+    function changeBot(button, op, next) {
+        const current = state.publication;
+        if (!current || !state.chatWidget || (op === 'undo_bot' ? !current.undo : current.enabled)) return;
+        botError('');
+        return busy(button, async () => {
+            const result = await setup(op, { bot: current.bot, model: state.chatWidget, welcome: state.welcome,
+                replace: current.replace, undo: current.undo });
+            state.welcome = '';
+            if (next) { next(); return; }
+            state.publication = result;
+            if (result.enabled) state.saved.add('chatbot');
+            else state.saved.delete('chatbot');
+            renderPublication();
+            $('[data-bot-status]').textContent = result.enabled ? $('[data-chat-success]').textContent.trim()
+                : result.replace ? __('Previous chatbot restored.', 'gpt3-ai-content-generator') : __('Chatbot removed from your site.', 'gpt3-ai-content-generator');
+        }, botError);
+    }
+
+    function renderPublication(failed = false) {
+        const enabled = state.saved.has('chatbot');
+        const publish = $('[data-action="publish-bot"]');
+        const notice = $('#aipkit-setup-replacement');
+        const replace = state.publication?.replace;
+        $('[data-chat-title]').classList.toggle('is-preview', !failed && !enabled);
+        $('[data-chat-title]').classList.toggle('is-enabled', enabled);
+        $('[data-chat-intro]').hidden = enabled;
+        publish.hidden = enabled;
+        $('.aipkit-setup__published').hidden = !enabled;
+        $('[data-action="undo-bot"]').hidden = !enabled || !state.publication?.undo;
+        notice.hidden = !replace;
+        if (replace) {
+            notice.textContent = sprintf(__('This will replace “%s” as the chat bubble across your site.', 'gpt3-ai-content-generator'), state.publication.name || __('Untitled chatbot', 'gpt3-ai-content-generator'));
+            publish.setAttribute('aria-describedby', notice.id);
+        } else publish.removeAttribute('aria-describedby');
+        publish.textContent = replace ? __('Replace chatbot', 'gpt3-ai-content-generator') : __('Add to my site', 'gpt3-ai-content-generator');
+    }
 
     root.addEventListener('click', (event) => {
         if (state.busy) { event.preventDefault(); return; }
@@ -1276,9 +1819,7 @@ if (root) {
             return;
         }
         const template = event.target.closest('[data-template]');
-        if (template) { createTemplate(template.dataset.template, template); return; }
-        const idea = event.target.closest('[data-idea]');
-        if (idea) { field('topic').value = idea.dataset.idea; return; }
+        if (template) { createTemplate(template); return; }
         const button = event.target.closest('[data-action]');
         if (button && actions[button.dataset.action]) {
             event.preventDefault();
@@ -1289,185 +1830,108 @@ if (root) {
     document.addEventListener('keydown', (event) => {
         if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
         const record = chatRecord();
-        if (state.step === 'try-chat' && (record?.state?.isFullscreen || chatNode?.contains(event.target))) {
-            event.preventDefault();
-            if (record?.state?.isFullscreen) record.actions.toggleFullscreenAction();
+        if (state.step === 'try-chat') {
+            // Leave Escape to the widget for closing the panel or dismissing its welcome hint.
+            if (record?.state?.isFullscreen) {
+                event.preventDefault();
+                record.actions.toggleFullscreenAction();
+            }
             return;
         }
-        // Never abandon a connect/check/draft request halfway.
+        // Keep the current setup request intact while it is in flight.
         if (state.busy) return;
+        if (state.step === 'connect' && websiteFlow() && !assistantPanel.hidden) {
+            event.preventDefault();
+            const choice = $('[data-assistant="' + choiceFor(state.assistant) + '"]');
+            chooseAssistant('');
+            renderPower();
+            choice.focus({ preventScroll: true });
+            return;
+        }
+        // Never skip a saved setup from a screen where the skip action is hidden.
+        if (state.step !== 'goals') return;
         event.preventDefault();
-        // Same as the Skip setup button (Close on the last screen).
         actions.skip(root.querySelector('[data-action="skip"]'));
     });
 
-    root.addEventListener('submit', (event) => {
-        const assistantForm = event.target.closest('[data-onboarding-assistant]');
-        if (assistantForm) {
-            event.preventDefault();
-            const button = event.submitter;
-            if (!button || state.busy || state.connectionCheck !== 'passed' || !assistantForm.reportValidity()) return;
-            // A large ChatGPT or Claude button keeps its layout: only its name line changes on a failed attempt.
-            const label = button.querySelector('strong') || button;
-            button.dataset.connectLabel ||= label.textContent;
-            // Reserve the assistant tab during the click, then open the signed handoff once it exists.
-            // Directory setup never changes the clipboard; manual copy remains available in its fold.
-            const client = button.dataset.assistant;
-            let tab = null;
-            if (assistantNames[client]) {
-                clearSetupCopies();
-                try { tab = typeof window.open === 'function' ? window.open('', '_blank') : null; } catch (_) { tab = null; }
-                if (tab) tab.opener = null;
-            }
-            busy(button, async () => {
-                state.assistant = client;
-                Object.assign(state, { assistantChoosing: false, assistantFailed: '', assistantNotYet: false, assistantAwaiting: '', assistantOpened: false });
-                try {
-                    if (state.connectionCheck !== 'passed') { tab?.close(); return; }
-                    const data = await assistantRequest('connect', { client });
-                    label.textContent = button.dataset.connectLabel;
-                    // Links started here stay usable: approving an earlier one (ChatGPT after switching to Claude) still counts.
-                    const created = pendingFor(client)?.grant_id;
-                    if (created && !state.linkGrants.includes(created)) state.linkGrants.push(created);
-                    let link = '';
-                    try { link = handoff(data.pair?.connect_url || pendingFor(client)?.connect_url); } catch (_) { link = ''; }
-                    if (tab && link) { tab.location.replace(link); state.assistantOpened = true; } else tab?.close();
-                } catch (error) {
-                    tab?.close();
-                    label.textContent = __('Retry connection', 'gpt3-ai-content-generator');
-                    state.assistantFailed = error.message || __('Something went wrong. Try again.', 'gpt3-ai-content-generator');
-                }
-            });
-            return;
-        }
-    });
-
     field('consent').addEventListener('change', renderPower);
-    field('cloud_email').addEventListener('input', () => {
-        if (root.dataset.cloudPending !== 'true') return;
-        config.cloudConsent = false;
-        root.dataset.cloudPending = 'false';
-        $('[data-action="check-email"]').hidden = true;
-        $('[data-action="cloud"]').textContent = cloudButtonLabel();
-        $('[data-action="cloud"]').classList.remove('aipkit-setup__btn--ghost');
-        $('[data-cloud-message]').hidden = true;
-    });
-    const invalidateKey = () => { state.keyReady = false; $('[data-key-message]').hidden = true; renderPower(); };
-    field('provider').addEventListener('change', () => {
-        invalidateKey();
+    field('cloud_email').addEventListener('input', () => { field('marketing').checked = false; });
+    const invalidateKey = () => {
+        state.keyReady = false;
+        keyError = '';
+        cancelKeyCheck();
+        keyInput.removeAttribute('aria-invalid');
         showError('');
-        return loadProviderKey();
-    });
-    field('api_key').addEventListener('input', () => {
-        keyRequest = null;
-        providerKeys.set(field('provider').value, field('api_key').value);
+        renderPower();
+    };
+    keyProvider.addEventListener('change', () => {
+        keyInput.value = keyDrafts.get(keyProvider.value) || '';
         invalidateKey();
     });
-    field('api_key').addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); actions.key($('[data-action="key"]')); } });
-
-    const productSelect = field('product_id');
-    productSelect?.addEventListener('change', () => {
-        $('[data-product-name]').hidden = productSelect.value !== '0';
-        $('[data-product-result]').hidden = true;
-        state.product = null;
+    keyInput.addEventListener('input', () => {
+        if (keyInput.value) keyDrafts.set(keyProvider.value, keyInput.value);
+        else keyDrafts.delete(keyProvider.value);
+        invalidateKey();
     });
-
-    $('[data-product-form]')?.addEventListener('submit', (event) => {
+    keyInput.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' || event.isComposing) return;
         event.preventDefault();
-        const wait = $('[data-product-wait]');
-        const result = $('[data-product-result]');
-        busy(event.target.querySelector('button'), async () => {
-            wait.hidden = false;
-            result.hidden = true;
-            state.product = null;
-            try {
-                const data = await setup('product', {
-                    product_id: productSelect?.value || '0',
-                    name: field('name').value,
-                    details: field('details').value,
-                });
-                result.dataset.text = data.text;
-                state.product = { result_id: data.result_id, product_id: data.product_id };
-                $('[data-product-title]').textContent = data.name;
-                const short = $('[data-product-short]');
-                short.textContent = data.short;
-                short.hidden = !data.short;
-                $('[data-product-description]').innerHTML = data.description;
-                $('[data-product-replaces]').hidden = !data.replaces;
-                $('[data-action="save-product"]').hidden = !Number(data.product_id);
-                $('[data-product-edit]').hidden = true;
-                $('[data-action="copy-product"]').textContent = __('Copy text', 'gpt3-ai-content-generator');
-                result.hidden = false;
-            } finally {
-                wait.hidden = true;
-            }
-        });
+        if (!event.repeat) void checkKey();
     });
 
-    $('[data-template-options="auto_blog"]').addEventListener('submit', (event) => {
-        event.preventDefault();
-        const form = event.target;
-        createTemplate('auto_blog', form.querySelector('button[type="submit"]'), {
-            topics: field('topics').value,
-            publish: form.querySelector('input[name="aipkit_setup_publish"]:checked')?.value || '',
-        });
-    });
-
-    $('[data-draft-form]').addEventListener('submit', (event) => {
-        event.preventDefault();
-        const topic = field('topic').value.trim();
-        if (!topic) return;
-        const wait = $('[data-draft-wait]');
-        busy(event.target.querySelector('button'), async () => {
-            wait.hidden = false;
-            $('[data-draft]').hidden = true;
-            try {
-                const data = await setup('draft', { topic });
-                state.saved.add('write');
-                $('[data-draft-title]').textContent = data.title;
-                $('[data-draft-excerpt]').textContent = data.excerpt;
-                $('[data-draft-meta]').textContent = sprintf(__('Draft saved to Posts · About %s words', 'gpt3-ai-content-generator'), Number(data.words).toLocaleString());
-                $('[data-draft-edit]').href = data.editUrl;
-                $('[data-draft]').hidden = false;
-                $('[data-draft-skip]').hidden = true;
-            } finally {
-                wait.hidden = true;
-            }
-        });
-    });
-
+    // Restore saved results without stealing focus or repeating setup.
+    if (state.saved.has('chatbot')) renderPublication();
+    if (config.previews?.forms) showTemplate($('.aipkit-setup__step[data-step="try-forms"]'), config.previews.forms);
     renderGoals();
-    renderPower();
     field('consent').checked = config.cloudConsent === true;
-    if (window.location.hash === '#website') { state.websiteLater = false; state.websiteReturn = Boolean(otherGoal()); }
-    if (window.location.hash === '#ai' && websiteGoal() && otherGoal()) { state.aiChoice = true; state.power = state.aiPower; }
-    go(['#connect', '#website', '#ai'].includes(window.location.hash) || config.resume === true ? 'connect' : 'welcome');
-    if (state.step === 'connect' && state.power === 'key') void loadProviderKey();
+    const requested = window.location.hash.slice(1);
+    if (requested === 'website') { state.websiteLater = false; state.websiteReturn = Boolean(otherGoal()); }
+    const resume = state.goals.length && (['connect', 'website', 'ai'].includes(requested) || config.resume === true);
+    const resumeTool = config.resume && state.chatModel && state.power !== 'later' && selectedTools().some(goal => firstSteps[goal] === requested);
+    const resumeFinish = (config.resume || config.finished) && requested === 'finish';
+    state.aiChoice = Boolean(websiteGoal() && otherGoal() && (resumeTool || resumeFinish || requested === 'ai'));
+    renderPower();
+    go(resumeTool ? requested : resumeFinish ? 'done'
+        : requested === 'start' ? 'goals' : resume ? 'connect' : 'goals');
+    if (config.finishRetry) {
+        window.history?.replaceState(null, '', window.location.href.replace('&aipkit_finish_retry=1', ''));
+        config.finishRetry = false;
+    }
     // A return checks the same lightweight status as the bounded watcher, without usage or safety-level refreshes.
     let returning = false;
-    async function resumeConnection() {
-        if (state.step !== 'connect' || state.busy || returning || document.visibilityState === 'hidden') return;
+    async function resumeConnection(returned = true) {
+        if (state.step !== 'connect' || state.busy || launch || returning || document.visibilityState === 'hidden') return;
         returning = true;
         try {
-            if (root.dataset.cloudPending === 'true' && (config.cloudConsent === true || field('consent').checked || root.dataset.cloud === 'connected')) {
-                await busy($('[data-action="inbox-confirm"]'), checkEmailConfirmation);
+            if (accountEmail.isPending()) {
+                if (returned) await accountEmail.checkPending();
+            } else if (root.dataset.cloudPending === 'true' && root.dataset.inboxEditing !== 'true' && (config.cloudConsent === true || field('consent').checked || root.dataset.cloud === 'connected')) {
+                await busy($('[data-action="inbox-confirm"]'), () => checkEmailConfirmation(true));
             }
-            const client = state.assistant;
-            const pending = !state.assistantChoosing && pendingFor(client);
-            if (websiteFlow() && root.dataset.websiteReady === 'true' && !deferredWebsite() && pending) {
-                // Background reconciliation must not lock the screen or overwrite a later user choice.
-                try {
-                    await pollAssistantLink(pending.grant_id);
-                } catch (_) { /* Keep the current screen; manual Check remains available. */ }
+            if (websiteFlow() && root.dataset.websiteReady === 'true' && !deferredWebsite() && linkWatch.grant) {
+                // Give approval two polling intervals to arrive after returning from the app.
+                if (returned && linkWatch.manualAt === Infinity) linkWatch.manualAt = Date.now() + 8000;
+                await pollAssistantLink(linkWatch.grant);
             }
         } finally { returning = false; }
     }
-    window.addEventListener('focus', resumeConnection);
+    window.addEventListener('focus', () => resumeConnection());
     document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'hidden') { pauseWebsiteVerification(); clearTimeout(linkWatch.timer); linkWatch.timer = null; }
-        else { void resumeConnection(); if (websiteVerificationVisible() && verification.status === 'waiting') void checkWebsiteRead(verification.attempt ? 'check' : 'start'); }
+        if (state.step === 'try-chat') scheduleChatIntro();
+        if (document.visibilityState === 'hidden') {
+            pauseWebsiteVerification();
+            const checking = linkWatch.request?.manual;
+            pauseLinkCheck();
+            if (checking) renderAssistant();
+        }
+        else {
+            void resumeConnection();
+            if (websiteVerificationVisible() && ['waiting', 'timeout'].includes(verification.status)) {
+                void checkWebsiteRead(verification.attempt ? 'check' : 'start');
+            }
+        }
     });
-    window.addEventListener('pagehide', () => { pageGone = true; clearSetupCopies(); pauseWebsiteVerification(); watchAssistantLink(null); });
-    window.addEventListener('pageshow', () => { pageGone = false; renderPower(); });
-    if (state.step === 'connect') void resumeConnection();
+    window.addEventListener('pagehide', () => { pageGone = true; cancelKeyCheck(); stopPreparation?.(); clearTimeout(introTimer); cancelLaunch(); clearSetupCopies(); pauseWebsiteVerification(); watchAssistantLink(null); });
+    window.addEventListener('pageshow', () => { pageGone = navigating = false; renderPower(); if (state.step === 'try-chat') scheduleChatIntro(); });
+    if (state.step === 'connect') void resumeConnection(false);
 }

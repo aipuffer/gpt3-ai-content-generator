@@ -3,6 +3,7 @@
 namespace WPAICG\AIForms\Admin;
 
 use WPAICG\Dashboard\Ajax\BaseDashboardAjaxHandler;
+use WPAICG\AIForms\Frontend\AIPKit_AI_Form_Shortcode;
 use WPAICG\AIForms\Storage\AIPKit_AI_Form_Storage;
 use WPAICG\Includes\AIPKit_Shared_Assets_Manager;
 use WPAICG\Lib\AIForms\Shortcode as ProShortcode;
@@ -209,59 +210,19 @@ class AIPKit_AI_Form_Ajax_Handler extends BaseDashboardAjaxHandler
             ],
         ];
 
-        $is_pro_plan = class_exists('\\WPAICG\\aipkit_dashboard') && \WPAICG\aipkit_dashboard::is_pro_plan();
         if (class_exists(ProShortcode::class)) {
             $assets = ProShortcode::add_preview_assets($assets);
         }
-
-        // 5. Generate the public config object that would normally be localized
-        $frontend_display_settings = [];
-        if (class_exists('\\WPAICG\\AIForms\\Admin\\AIPKit_AI_Form_Settings_Ajax_Handler')) {
-            $all_settings = \WPAICG\AIForms\Admin\AIPKit_AI_Form_Settings_Ajax_Handler::get_settings();
-            $frontend_display_settings = $all_settings['frontend_display'] ?? [];
-        }
-
-        $public_config = [
-            'ajaxUrl' => admin_url('admin-ajax.php'),
-            'ajaxNonce' => wp_create_nonce('aipkit_frontend_chat_nonce'),
-            'is_user_logged_in' => is_user_logged_in(),
-            'is_pro_plan' => $is_pro_plan,
-            'allowed_models' => $frontend_display_settings['allowed_models'] ?? '',
-            'text' => [
-                'processing' => __('Processing...', 'gpt3-ai-content-generator'),
-                'error' => __('An error occurred.', 'gpt3-ai-content-generator'),
-                'saveAsPost' => __('Save', 'gpt3-ai-content-generator'),
-            ]
-        ];
 
         $asset_urls = class_exists(AIPKit_Shared_Assets_Manager::class)
             ? AIPKit_Shared_Assets_Manager::get_public_asset_urls()
             : [];
 
-        // 5b. Get models data
-        $models = [];
-        if (class_exists('\\WPAICG\\AIPKit_Providers')) {
-            $models = [
-                'openai'     => \WPAICG\AIPKit_Providers::get_openai_models(),
-                'google'     => \WPAICG\AIPKit_Providers::get_google_models(),
-                'claude'     => \WPAICG\AIPKit_Providers::get_claude_models(),
-                'openrouter' => \WPAICG\AIPKit_Providers::get_openrouter_models(),
-                'azure'      => \WPAICG\AIPKit_Providers::get_azure_deployments(),
-            ];
-            if (class_exists(ProShortcode::class)) {
-                $models = array_merge($models, ProShortcode::get_model_lists());
-            }
-            $models['deepseek'] = \WPAICG\AIPKit_Providers::get_deepseek_models();
-            $models['xai'] = \WPAICG\AIPKit_Providers::get_xai_models();
-        }
-
-        // 6. Send the response
         wp_send_json_success([
             'html'   => $rendered_html,
             'assets' => $assets,
             'assetUrls' => $asset_urls,
-            'config' => $public_config,
-            'models' => $models, // Add models to response
+            'config' => AIPKit_AI_Form_Shortcode::public_config(),
         ]);
     }
 

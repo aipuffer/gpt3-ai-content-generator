@@ -26,16 +26,16 @@
     return /^gpt-6-astra(?:-\d{4}-\d{2}-\d{2})?$/.test(modelLower);
   }
 
-  function isGpt6SolOrLuna(modelLower) {
-    return /^gpt-6-(?:sol|luna)(?:-\d{4}-\d{2}-\d{2})?$/.test(modelLower);
+  function isGpt6OptionalReasoning(modelLower) {
+    return /^gpt-6(?:-(?:sol|luna)|\.1-terra)(?:-\d{4}-\d{2}-\d{2})?$/.test(modelLower);
   }
 
   function isGpt61Sol(modelLower) {
     return /^gpt-6\.1-sol(?:-\d{4}-\d{2}-\d{2})?$/.test(modelLower);
   }
 
-  function isGpt62(modelLower) {
-    return /^gpt-6\.2-(?:astra|sol)(?:-\d{4}-\d{2}-\d{2})?$/.test(modelLower);
+  function isLaterGpt6Reasoning(modelLower) {
+    return /^gpt-6\.(?:2-(?:astra|sol)|3-astra)(?:-\d{4}-\d{2}-\d{2})?$/.test(modelLower);
   }
 
   function isOpenAIReasoningModel(modelLower) {
@@ -49,7 +49,7 @@
       modelLower.startsWith("o4");
     const isGpt5 = modelLower.includes("gpt-5");
 
-    return isOseries || isGpt5 || isGpt6Astra(modelLower) || isGpt61Sol(modelLower) || isGpt62(modelLower) || isGpt6SolOrLuna(modelLower);
+    return isOseries || isGpt5 || isGpt6Astra(modelLower) || isGpt61Sol(modelLower) || isLaterGpt6Reasoning(modelLower) || isGpt6OptionalReasoning(modelLower);
   }
 
   function isPostGpt51(modelLower) {
@@ -93,7 +93,7 @@
   }
 
   function getReasoningRule(modelLower) {
-    if (isGpt61Sol(modelLower) || isGpt62(modelLower)) {
+    if (isGpt61Sol(modelLower) || isLaterGpt6Reasoning(modelLower)) {
       return {
         allowed: ["low", "medium", "high", "xhigh", "max"],
         defaultValue: "medium",
@@ -106,7 +106,7 @@
       };
     }
 
-    if (isGpt6SolOrLuna(modelLower)) {
+    if (isGpt6OptionalReasoning(modelLower)) {
       return {
         allowed: ["none", "low", "medium", "high", "xhigh", "max"],
         defaultValue: "medium",

@@ -414,7 +414,7 @@ final class Connection
     public static function account_change_message(): string
     {
         return !empty(self::credit_state()['accountChanged'])
-            ? __('This site’s account changed, so Cloud was disconnected. Connect with the account shown above to continue. Credits stay with their original account.', 'gpt3-ai-content-generator')
+            ? __('Cloud was disconnected because the owner changed. Reconnect with the new account. Credits stay with the original account.', 'gpt3-ai-content-generator')
             : '';
     }
 
@@ -583,13 +583,17 @@ final class Connection
         return is_string($units) && preg_match('/^-?[0-9]{1,20}$/D', $units) ? (int) $units : null;
     }
 
-    /** Display up to one decimal without rounding the usable balance up. */
+    /** Count for display and plural selection only. A positive fraction reads as "<1 credit". */
+    public static function display_credit_count($units): int
+    {
+        $units = (int) $units;
+        return $units > 0 ? max(1, (int) round($units / 1000)) : 0;
+    }
+
     public static function format_credits($units): string
     {
-        $units = max(0, (int) $units);
-        if ($units > 0 && $units < 100) { return '<' . number_format_i18n(0.1, 1); }
-        $tenths = intdiv($units, 100);
-        return number_format_i18n($tenths / 10, $tenths % 10 === 0 ? 0 : 1);
+        $units = (int) $units;
+        return ($units > 0 && $units < 1000 ? '<' : '') . number_format_i18n(self::display_credit_count($units));
     }
 
     /** Stores a validated balance and ends a recorded refusal once the balance shows it no longer applies. */
@@ -659,12 +663,16 @@ final class Connection
         return $units !== null && $units <= 0;
     }
 
+    // Scope both the form and the temporary inbox reminder to this installation and current owner.
+    private static function ownership_scope($site, $user): string
+    {
+        return 'aipkit_owner_' . get_current_user_id() . '_' . hash('sha256', $site->id . ':' . $user->id . ':' . strtolower($user->email));
+    }
+
     /** Start the SDK ownership workflow without scraping its Account page notices. */
     public static function request_email_ownership(): void
     {
         if (!AIPKit_Role_Manager::user_can_manage_settings()) { wp_send_json_error(['code' => 'forbidden'], 403); }
-        // This nonce comes from the SDK's rejected email update, under its change_owner action.
-        check_ajax_referer('change_owner', 'security');
         $email = isset($_POST['email_address']) && is_string($_POST['email_address']) ? sanitize_text_field(wp_unslash($_POST['email_address'])) : '';
         $type = isset($_POST['transfer_type']) && is_string($_POST['transfer_type']) ? sanitize_key(wp_unslash($_POST['transfer_type'])) : '';
         if (!is_email($email) || !in_array($type, ['merge', 'transfer', 'transfer_to_client'], true)) {
@@ -674,9 +682,13 @@ final class Connection
         $user = $fs->get_user();
         $site = $fs->get_site();
         // AI Puffer has no SDK add-ons. Do not silently omit their installs if that changes.
-        if (!$fs->is_registered() || $fs->has_addons() || !is_object($user) || !is_object($site)
+        if (!$fs->is_registered(true) || !$fs->should_handle_user_change() || $fs->has_addons() || empty($user->email) || !is_object($site)
             || empty($user->id) || empty($site->id) || (string) $site->user_id !== (string) $user->id) {
             wp_send_json_error(['code' => 'account_unavailable'], 409);
+        }
+        $scope = self::ownership_scope($site, $user);
+        if (!check_ajax_referer($scope, 'security', false) || strcasecmp($email, $user->email) === 0) {
+            wp_send_json_error(['code' => 'stale_account'], 409);
         }
         // The SDK returns null for an empty HTTP response. Accept it only with a verified successful response for this request.
         $empty_success = false;
@@ -707,6 +719,8 @@ final class Connection
         if (is_wp_error($result) || ($result !== true && !is_object($result) && !($result === null && $empty_success)) || \FS_Api::is_api_error($result)) {
             wp_send_json_error(['code' => 'ownership_request_unconfirmed'], 502);
         }
+        // A reminder only. The SDK's confirmed account is the sole source of ownership.
+        set_transient('aipkit_email_change_' . get_current_user_id(), ['scope' => $scope, 'email' => $email], 4 * HOUR_IN_SECONDS);
         wp_send_json_success(['status' => 'confirmation_requested']);
     }
 
@@ -817,8 +831,20 @@ final class Connection
             if ($display['registered']) {
                 $display['manage_email_url'] = $fs->get_account_url();
                 $display['resend_email_url'] = $fs->get_account_url('verify_email');
-                if ($fs->should_handle_user_change()) {
-                    $display['email_update'] = ['action' => $fs->get_ajax_action('update_email_address'), 'security' => $fs->get_ajax_security('update_email_address'), 'moduleId' => $fs->get_id(), 'verified' => ($user->is_verified ?? null) === true];
+                if ($fs->should_handle_user_change() && !empty($user->id) && !empty($user->email)) {
+                    $site = $fs->get_site();
+                    if (!empty($site->id) && (string) $site->user_id === (string) $user->id) {
+                        $scope = self::ownership_scope($site, $user);
+                        $reminder = get_transient('aipkit_email_change_' . get_current_user_id());
+                        $display['email_update'] = [
+                            'action' => $fs->get_ajax_action('update_email_address'),
+                            'security' => $fs->get_ajax_security('update_email_address'),
+                            'moduleId' => $fs->get_id(),
+                            'verified' => ($user->is_verified ?? null) === true,
+                            'ownershipSecurity' => wp_create_nonce($scope),
+                            'pendingEmail' => ($reminder['scope'] ?? '') === $scope ? $reminder['email'] : '',
+                        ];
+                    }
                 }
             }
         } catch (\Throwable $error) { /* Freemius unavailable: connect reports it. */ }
@@ -885,32 +911,28 @@ final class Connection
             <form method="post" action="<?php echo esc_url(admin_url('admin-ajax.php')); ?>" class="aipkit_cloud_email_editor" data-cloud-email-editor
                 data-email-action="<?php echo esc_attr($display['email_update']['action'] ?? ''); ?>"
                 data-email-security="<?php echo esc_attr($display['email_update']['security'] ?? ''); ?>"
+                data-ownership-security="<?php echo esc_attr($display['email_update']['ownershipSecurity'] ?? ''); ?>"
+                data-pending-email="<?php echo esc_attr($display['email_update']['pendingEmail'] ?? ''); ?>"
                 data-email-module="<?php echo esc_attr($display['email_update']['moduleId'] ?? ''); ?>" hidden>
                 <label class="<?php echo $onboarding ? 'aipkit-setup__field' : 'aipkit_settings_provider_model_label'; ?>"><?php esc_html_e('Email', 'gpt3-ai-content-generator'); ?>
                     <input class="<?php echo $onboarding ? 'aipkit-setup__input' : 'aipkit_form-input'; ?>" type="email" data-field="account_email" autocomplete="email" required>
                 </label>
                 <fieldset data-email-ownership hidden>
                     <legend><?php printf(
-                        /* translators: 1: current email; 2: new email. */
-                        esc_html__('Are both %1$s and %2$s your email addresses?', 'gpt3-ai-content-generator'),
-                        '<strong data-current-email>' . esc_html($display['email']) . '</strong>',
-                        '<strong data-new-email></strong>'
+                        /* translators: %s: current account email. */
+                        esc_html__('Who owns %s and the new address?', 'gpt3-ai-content-generator'),
+                        '<strong data-current-email>' . esc_html($display['email']) . '</strong>'
                     ); ?></legend>
-                    <label><input type="radio" name="email_ownership" value="both"><span><?php esc_html_e('Yes - both addresses are mine', 'gpt3-ai-content-generator'); ?></span></label>
-                    <label><input type="radio" name="email_ownership" value="current"><span><strong data-new-email></strong> <?php esc_html_e('is my client’s email address', 'gpt3-ai-content-generator'); ?></span></label>
-                    <label><input type="radio" name="email_ownership" value="new"><span><strong data-new-email></strong> <?php esc_html_e('is my email address', 'gpt3-ai-content-generator'); ?></span></label>
+                    <label><input type="radio" name="email_ownership" value="both"><span><?php esc_html_e('Both addresses are mine', 'gpt3-ai-content-generator'); ?></span></label>
+                    <label><input type="radio" name="email_ownership" value="current"><span><?php esc_html_e('The new address belongs to my client', 'gpt3-ai-content-generator'); ?></span></label>
+                    <label><input type="radio" name="email_ownership" value="new"><span><?php esc_html_e('Only the new address is mine', 'gpt3-ai-content-generator'); ?></span></label>
                 </fieldset>
                 <fieldset data-email-transfer hidden>
-                    <legend><?php printf(
-                        /* translators: 1: current email; 2: new email. */
-                        esc_html__('Would you like to merge %1$s into %2$s?', 'gpt3-ai-content-generator'),
-                        '<strong data-current-email>' . esc_html($display['email']) . '</strong>',
-                        '<strong data-new-email></strong>'
-                    ); ?></legend>
-                    <label><input type="radio" name="email_transfer" value="all"><span><?php esc_html_e('Yes - move all my data and assets from', 'gpt3-ai-content-generator'); ?> <strong data-current-email><?php echo esc_html($display['email']); ?></strong> <?php esc_html_e('to', 'gpt3-ai-content-generator'); ?> <strong data-new-email></strong></span></label>
-                    <label><input type="radio" name="email_transfer" value="plugin"><span><?php esc_html_e('No - only move this site’s data to', 'gpt3-ai-content-generator'); ?> <strong data-new-email></strong></span></label>
+                    <legend><?php esc_html_e('What should move to the new address?', 'gpt3-ai-content-generator'); ?></legend>
+                    <label><input type="radio" name="email_transfer" value="plugin"><span><?php esc_html_e('Only this site', 'gpt3-ai-content-generator'); ?></span></label>
+                    <label><input type="radio" name="email_transfer" value="all"><span><?php esc_html_e('My entire Freemius account, including all sites and licenses', 'gpt3-ai-content-generator'); ?></span></label>
                 </fieldset>
-                <p><?php esc_html_e('Cloud credits stay with their original account. If this site moves to another account, you will need to reconnect Cloud.', 'gpt3-ai-content-generator'); ?></p>
+                <p><?php esc_html_e('Credits stay with the original account. If ownership changes, reconnect this site to use the new account’s credits.', 'gpt3-ai-content-generator'); ?></p>
                 <p data-email-error role="alert" hidden></p>
                 <div class="aipkit_cloud_email_actions">
                     <button type="submit" class="<?php echo esc_attr($button); ?>"><?php esc_html_e('Save', 'gpt3-ai-content-generator'); ?></button>
@@ -998,12 +1020,12 @@ final class Connection
     }
 
     /** Processing disclosure stays accessible without putting service names in the controls. */
-    public static function privacy_details_html(bool $diagnostics = true): string
+    public static function privacy_details_html(bool $diagnostics = true, bool $onboarding = false): string
     {
         ob_start(); ?>
-        <details class="description">
-            <summary><?php esc_html_e('What information do we collect?', 'gpt3-ai-content-generator'); ?></summary>
-            <p class="aipkit_privacy_group"><?php esc_html_e('For your account:', 'gpt3-ai-content-generator'); ?></p>
+        <details class="description<?php echo $onboarding ? ' aipkit-setup__details' : ''; ?>">
+            <summary><?php echo esc_html($onboarding ? __('What we collect', 'gpt3-ai-content-generator') : __('What information do we collect?', 'gpt3-ai-content-generator')); ?></summary>
+            <p class="aipkit_privacy_group"><?php echo esc_html($onboarding ? __('To register your site with Freemius:', 'gpt3-ai-content-generator') : __('For your account:', 'gpt3-ai-content-generator')); ?></p>
             <ul class="aipkit_privacy_list">
                 <li><?php esc_html_e('Your name, email address and site URL', 'gpt3-ai-content-generator'); ?></li>
             </ul>
@@ -1015,7 +1037,11 @@ final class Connection
                     <li><?php esc_html_e('Your AI Puffer, WordPress and PHP versions', 'gpt3-ai-content-generator'); ?></li>
                 </ul>
             <?php endif; ?>
-            <p><a href="https://freemius.com/terms/" target="_blank" rel="noopener noreferrer"><?php esc_html_e('Freemius terms', 'gpt3-ai-content-generator'); ?></a> · <a href="https://freemius.com/privacy/" target="_blank" rel="noopener noreferrer"><?php esc_html_e('Freemius privacy policy', 'gpt3-ai-content-generator'); ?></a></p>
+            <?php if ($onboarding && !$diagnostics) : ?>
+                <p><a href="<?php echo esc_url(self::PRIVACY_URL); ?>" target="_blank" rel="noopener noreferrer"><?php esc_html_e('Privacy policy', 'gpt3-ai-content-generator'); ?></a></p>
+            <?php elseif (!$onboarding) : ?>
+                <p><a href="https://freemius.com/terms/" target="_blank" rel="noopener noreferrer"><?php esc_html_e('Freemius terms', 'gpt3-ai-content-generator'); ?></a> · <a href="https://freemius.com/privacy/" target="_blank" rel="noopener noreferrer"><?php esc_html_e('Freemius privacy policy', 'gpt3-ai-content-generator'); ?></a></p>
+            <?php endif; ?>
         </details>
         <?php return ob_get_clean();
     }
@@ -1336,6 +1362,33 @@ final class Connection
         ]);
     }
 
+    private static function save_marketing_choice($fs, bool $allowed): bool
+    {
+        $preference = $fs->get_api_user_scope()->call('?plugin_id=' . self::PRODUCT, 'put', [
+            'is_marketing_allowed' => $allowed,
+        ]);
+        return is_object($preference) && ($preference->is_marketing_allowed ?? null) === $allowed;
+    }
+
+    /** Email-only signup never connects Cloud or changes a prior registration. */
+    public static function register_for_updates(): string
+    {
+        try {
+            $fs = wpaicg_gacg_fs();
+            if ($fs->is_registered(true) || $fs->is_pending_activation()) { return 'unavailable'; }
+            $email = wp_get_current_user()->user_email;
+            self::disable_optional_registration_tracking();
+            $result = $fs->opt_in($email, false, false, false, false, false, true, true, [], false);
+            if ($result === false || is_wp_error($result) || isset($result->error)) { return 'failed'; }
+            if (!$fs->is_registered(true)) { return $fs->is_pending_activation() ? 'pending' : 'failed'; }
+            // The SDK can reuse a known user without forwarding the checkbox to Freemius.
+            if (strcasecmp($email, (string) ($fs->get_user()->email ?? '')) !== 0) { return 'failed'; }
+            return self::save_marketing_choice($fs, true) ? 'confirmed' : 'failed';
+        } catch (\Throwable $error) {
+            return 'failed';
+        }
+    }
+
     /**
      * One click: prove this installation to Cloud with the Freemius install secret. Sites that are not
      * registered with Freemius are registered first (explicit consent, usage tracking off).
@@ -1367,10 +1420,7 @@ final class Connection
             // false. Save the explicit choice through the SDK's authenticated product-scoped API.
             // Pending activation retains the choice above until this user is registered.
             try {
-                $preference = $fs->get_api_user_scope()->call('?plugin_id=' . self::PRODUCT, 'put', [
-                    'is_marketing_allowed' => $registration['marketing'],
-                ]);
-                if (!is_object($preference) || ($preference->is_marketing_allowed ?? null) !== $registration['marketing']) {
+                if (!self::save_marketing_choice($fs, $registration['marketing'])) {
                     ConnectionDiagnostics::error('marketing_preference_unconfirmed');
                     return 'freemius_failed';
                 }

@@ -31,7 +31,7 @@ if ($aipkit_mcp_part !== 'pane' && $aipkit_mcp_manageable && Schema::ready()) {
     }
     unset($aipkit_mcp_card_grant);
     $aipkit_mcp_card_name = static function (array $aipkit_mcp_row): string {
-        $aipkit_mcp_hints = ['chatgpt' => 'ChatGPT', 'claude' => 'Claude'];
+        $aipkit_mcp_hints = \WPAICG\Mcp\Registry::ASSISTANTS;
         return $aipkit_mcp_row['client_name'] ?: ($aipkit_mcp_hints[$aipkit_mcp_row['client_hint']] ?? __('Your assistant', 'gpt3-ai-content-generator'));
     };
     $aipkit_mcp_card_live = array_values(array_filter($aipkit_mcp_card_grants, static function (array $aipkit_mcp_row): bool { return $aipkit_mcp_row['state'] !== 'pending'; }));
@@ -86,8 +86,8 @@ if ($aipkit_mcp_unavailable) {
 }
 // Plain words for each stored grant state; anything unexpected shows as stored. Safety levels come from the Registry.
 $aipkit_mcp_state_labels = [
-    'active'  => __('Connected', 'gpt3-ai-content-generator'),
-    'paused'  => __('Connected, changes paused', 'gpt3-ai-content-generator'),
+    'active'  => __('Authorized', 'gpt3-ai-content-generator'),
+    'paused'  => __('Authorized, changes paused', 'gpt3-ai-content-generator'),
     'pending' => __('Waiting for approval in the assistant', 'gpt3-ai-content-generator'),
     'revoked' => __('Disconnected here. The bridge hasn’t confirmed it yet.', 'gpt3-ai-content-generator'),
 ];
@@ -106,12 +106,12 @@ $aipkit_mcp_pane_attention = $aipkit_mcp_pane_approvals || $aipkit_mcp_pane_revi
         <span class="aipkit_settings_provider_logo<?php echo $aipkit_mcp_card_attention ? ' is-attention' : ''; ?>" aria-hidden="true"><span class="dashicons dashicons-admin-site-alt3"></span></span>
         <div class="aipkit_settings_provider_card_text">
             <div class="aipkit_settings_provider_card_title"><h4 class="aipkit_settings_provider_name"><?php esc_html_e('Manage my website', 'gpt3-ai-content-generator'); ?></h4></div>
-            <p class="aipkit_settings_provider_card_status"><?php if ($aipkit_mcp_card_summary !== '') : ?><span class="aipkit_settings_provider_summary<?php echo $aipkit_mcp_card_attention ? ' is-attention' : ''; ?>"><?php echo esc_html($aipkit_mcp_card_summary); ?></span><?php else : ?><span class="aipkit_settings_provider_status aipkit_settings_provider_status--disconnected"><?php echo esc_html($aipkit_mcp_status); ?></span><span class="aipkit_settings_provider_tagline"><?php esc_html_e('Let ChatGPT or Claude read and publish posts.', 'gpt3-ai-content-generator'); ?></span><?php endif; ?></p>
+            <p class="aipkit_settings_provider_card_status"><?php if ($aipkit_mcp_card_summary !== '') : ?><span class="aipkit_settings_provider_summary<?php echo $aipkit_mcp_card_attention ? ' is-attention' : ''; ?>"><?php echo esc_html($aipkit_mcp_card_summary); ?></span><?php else : ?><span class="aipkit_settings_provider_status aipkit_settings_provider_status--disconnected"><?php echo esc_html($aipkit_mcp_status); ?></span><span class="aipkit_settings_provider_tagline"><?php esc_html_e('Let your assistant read and publish posts.', 'gpt3-ai-content-generator'); ?></span><?php endif; ?></p>
         </div>
         <?php if (!$aipkit_mcp_manageable && !$aipkit_mcp_unavailable) : ?>
             <?php // Off: each button opens the website sheet and starts that assistant's Set up, as on the Dashboard. ?>
             <span class="aipkit_mcp_card_start">
-                <?php foreach (['chatgpt' => 'ChatGPT', 'claude' => 'Claude'] as $aipkit_mcp_start => $aipkit_mcp_start_name) : ?>
+                <?php foreach (\WPAICG\Mcp\Registry::WEB_ASSISTANTS as $aipkit_mcp_start => $aipkit_mcp_start_name) : ?>
                     <button type="button" class="aipkit_settings_provider_card_connect" data-aipkit-provider-settings-open="cloud" data-aipkit-cloud-open="website" data-aipkit-website-start="<?php echo esc_attr($aipkit_mcp_start); ?>" aria-haspopup="dialog" aria-controls="aipkit_cloud_panel"><?php
                         /* translators: %s: assistant name, such as "ChatGPT". */
                         echo esc_html(sprintf(__('Connect %s', 'gpt3-ai-content-generator'), $aipkit_mcp_start_name));
@@ -152,7 +152,7 @@ $aipkit_mcp_pane_attention = $aipkit_mcp_pane_approvals || $aipkit_mcp_pane_revi
 
     <?php
     // Proper names everywhere (never "Chatgpt"); the tile colour follows the assistant.
-    $aipkit_mcp_names = ['chatgpt' => 'ChatGPT', 'claude' => 'Claude'];
+    $aipkit_mcp_names = \WPAICG\Mcp\Registry::ASSISTANTS;
     $aipkit_mcp_row_name = static function (array $aipkit_mcp_row) use ($aipkit_mcp_names): string {
         return $aipkit_mcp_row['client_name'] ?: ($aipkit_mcp_names[$aipkit_mcp_row['client_hint']] ?? __('Assistant', 'gpt3-ai-content-generator'));
     };
@@ -186,7 +186,7 @@ $aipkit_mcp_pane_attention = $aipkit_mcp_pane_approvals || $aipkit_mcp_pane_revi
     // Each app's place in Add an assistant: connected (offered again only as "another account"), waiting (Continue
     // setup), disconnected before (Reconnect), or new (Set up).
     $aipkit_mcp_apps = [];
-    foreach (['chatgpt', 'claude'] as $aipkit_mcp_app) {
+    foreach (array_keys(\WPAICG\Mcp\Registry::WEB_ASSISTANTS) as $aipkit_mcp_app) {
         $aipkit_mcp_app_rows = array_filter($aipkit_mcp_rows, static function (array $aipkit_mcp_row) use ($aipkit_mcp_app): bool { return $aipkit_mcp_row['client_hint'] === $aipkit_mcp_app; });
         $aipkit_mcp_app_states = array_column($aipkit_mcp_app_rows, 'state');
         $aipkit_mcp_app_pending = array_values(array_filter($aipkit_mcp_app_rows, static function (array $aipkit_mcp_row): bool { return $aipkit_mcp_row['state'] === 'pending' && (int) $aipkit_mcp_row['wp_user_id'] === get_current_user_id() && (int) $aipkit_mcp_row['created_at'] > time() - 600; }));
@@ -267,17 +267,16 @@ $aipkit_mcp_pane_attention = $aipkit_mcp_pane_approvals || $aipkit_mcp_pane_revi
                 /* translators: %s: assistant name, such as "ChatGPT". */
                 ? sprintf(__('%s setup in progress', 'gpt3-ai-content-generator'), $aipkit_mcp_name)
                 : $aipkit_mcp_name;
-            $aipkit_mcp_parts = [];
-            if ($aipkit_mcp_state !== 'active') { $aipkit_mcp_parts[] = $aipkit_mcp_state_labels[$aipkit_mcp_state] ?? $aipkit_mcp_state; }
+            $aipkit_mcp_parts = [$aipkit_mcp_state_labels[$aipkit_mcp_state] ?? $aipkit_mcp_state];
             if ($aipkit_mcp_live) {
                 /* translators: %s: WordPress username the assistant acts as. */
-                $aipkit_mcp_parts[] = sprintf($aipkit_mcp_parts ? __('acts as %s', 'gpt3-ai-content-generator') : __('Acts as %s', 'gpt3-ai-content-generator'), $aipkit_mcp_row['wp_user_login']);
+                $aipkit_mcp_parts[] = sprintf(__('acts as %s', 'gpt3-ai-content-generator'), $aipkit_mcp_row['wp_user_login']);
             }
             if ($aipkit_mcp_ordinal > 1 && (int) ($aipkit_mcp_row['created_at'] ?? 0) > 0) {
                 /* translators: %s: date the assistant was connected, such as "Oct 18". */
                 $aipkit_mcp_parts[] = sprintf(__('added %s', 'gpt3-ai-content-generator'), wp_date(_x('M j', 'short renewal date', 'gpt3-ai-content-generator'), (int) $aipkit_mcp_row['created_at']));
             }
-            if ($aipkit_mcp_state === 'active' && (int) ($aipkit_mcp_row['last_used_at'] ?? 0) > 0) {
+            if (in_array($aipkit_mcp_state, ['active','paused'], true) && (int) ($aipkit_mcp_row['last_used_at'] ?? 0) > 0) {
                 /* translators: %s: time since an assistant last used the site, such as "2 hours". */
                 $aipkit_mcp_parts[] = sprintf(__('used %s ago', 'gpt3-ai-content-generator'), human_time_diff((int) $aipkit_mcp_row['last_used_at']));
             }
@@ -297,7 +296,7 @@ $aipkit_mcp_pane_attention = $aipkit_mcp_pane_approvals || $aipkit_mcp_pane_revi
             // An older unfinished setup keeps its Open link; the newest one opens from step 1 of its steps below.
             $aipkit_mcp_continue = $aipkit_mcp_state === 'pending' && (int) $aipkit_mcp_row['wp_user_id'] === get_current_user_id()
                 && ($aipkit_mcp_pending_setup['grant'] ?? '') !== $aipkit_mcp_row['grant_id'] ? get_transient('aipkit_mcp_connect_' . $aipkit_mcp_row['grant_id']) : '';
-            $aipkit_mcp_hint = in_array($aipkit_mcp_row['client_hint'], ['chatgpt', 'claude'], true) ? $aipkit_mcp_row['client_hint'] : 'other';
+            $aipkit_mcp_hint = in_array($aipkit_mcp_row['client_hint'], array_keys(\WPAICG\Mcp\Registry::ASSISTANTS), true) ? $aipkit_mcp_row['client_hint'] : 'other';
             ?>
             <div class="aipkit_mcp_row" data-state="<?php echo esc_attr($aipkit_mcp_state); ?>"<?php if ($aipkit_mcp_state === 'pending') : ?> data-mcp-pending="<?php echo esc_attr($aipkit_mcp_row['grant_id']); ?>" data-mcp-expires="<?php echo esc_attr((string) ((int) $aipkit_mcp_row['created_at'] + 600)); ?>"<?php endif; ?>>
                 <span class="aipkit_mcp_tile aipkit_mcp_tile--<?php echo esc_attr($aipkit_mcp_hint); ?>" aria-hidden="true"></span>
@@ -305,7 +304,15 @@ $aipkit_mcp_pane_attention = $aipkit_mcp_pane_approvals || $aipkit_mcp_pane_revi
                     <strong><?php echo esc_html($aipkit_mcp_title); ?></strong>
                     <span><?php echo esc_html($aipkit_mcp_detail); ?></span>
                     <?php if ($aipkit_mcp_continue) : ?>
-                        <a class="aipkit_mcp_status_link" href="<?php echo esc_url(add_query_arg('launch', '1', $aipkit_mcp_continue)); ?>" target="_blank" rel="noopener noreferrer"><?php echo esc_html($aipkit_mcp_hint === 'chatgpt' ? __('Open ChatGPT plugins', 'gpt3-ai-content-generator') : ($aipkit_mcp_hint === 'claude' ? __('Open AI Puffer in Claude', 'gpt3-ai-content-generator') : __('Open assistant setup', 'gpt3-ai-content-generator'))); ?> ↗</a>
+                        <?php
+                        $aipkit_mcp_open_labels = [
+                            'chatgpt' => __('Open ChatGPT plugins', 'gpt3-ai-content-generator'),
+                            'claude' => __('Open AI Puffer in Claude', 'gpt3-ai-content-generator'),
+                            'gemini' => __('Open Gemini', 'gpt3-ai-content-generator'),
+                            'antigravity' => __('Open AI Puffer in Antigravity', 'gpt3-ai-content-generator'),
+                        ];
+                        ?>
+                        <a class="aipkit_mcp_status_link" href="<?php echo esc_url(\WPAICG\Mcp\Settings::assistant_url($aipkit_mcp_continue, $aipkit_mcp_hint)); ?>" target="_blank" rel="noopener noreferrer"><?php echo esc_html($aipkit_mcp_open_labels[$aipkit_mcp_hint] ?? __('Open assistant setup', 'gpt3-ai-content-generator')); ?> ↗</a>
                     <?php endif; ?>
                 </span>
                 <span class="aipkit_mcp_row_actions">
@@ -387,7 +394,7 @@ $aipkit_mcp_pane_attention = $aipkit_mcp_pane_approvals || $aipkit_mcp_pane_revi
         // Apps already connected aren't offered again there; a second account of them is its own quiet choice.
         $aipkit_mcp_to_add = $aipkit_mcp_rows ? array_keys(array_filter($aipkit_mcp_apps, static function (array $aipkit_mcp_app): bool { return $aipkit_mcp_app['state'] !== 'connected'; })) : array_keys($aipkit_mcp_apps);
         $aipkit_mcp_connected_apps = $aipkit_mcp_rows ? array_keys(array_filter($aipkit_mcp_apps, static function (array $aipkit_mcp_app): bool { return $aipkit_mcp_app['state'] === 'connected'; })) : [];
-        $aipkit_mcp_app_names = ['chatgpt' => 'ChatGPT', 'claude' => 'Claude'];
+        $aipkit_mcp_app_names = \WPAICG\Mcp\Registry::WEB_ASSISTANTS;
         ?>
         <?php if ($aipkit_mcp_rows) : ?>
             <details class="aipkit_settings_provider_fold aipkit_mcp_add">
@@ -395,7 +402,7 @@ $aipkit_mcp_pane_attention = $aipkit_mcp_pane_approvals || $aipkit_mcp_pane_revi
                 <div class="aipkit_settings_provider_fold_body">
         <?php else : ?>
             <h3 class="aipkit_settings_provider_panel_section_title"><?php esc_html_e('Connect an assistant', 'gpt3-ai-content-generator'); ?></h3>
-            <p class="aipkit_settings_provider_option_help"><?php esc_html_e('Manage this site from ChatGPT or Claude: create content, update products and design pages without logging in.', 'gpt3-ai-content-generator'); ?></p>
+            <p class="aipkit_settings_provider_option_help"><?php esc_html_e('Manage this site from ChatGPT, Claude or Gemini to create content, update products and design pages without logging in.', 'gpt3-ai-content-generator'); ?></p>
         <?php endif; ?>
         <?php \WPAICG\Mcp\Settings::render_connection_check(); ?>
         <?php if (\WPAICG\Mcp\Settings::connection_issue() !== '') : ?>
@@ -413,23 +420,30 @@ $aipkit_mcp_pane_attention = $aipkit_mcp_pane_approvals || $aipkit_mcp_pane_revi
             </div>
         <?php else : ?>
             <form class="aipkit_cloud_connect" id="aipkit_mcp_connect_form" data-mcp-connect>
-                <?php // The same Set up rows as first-run setup; the button carries which assistant to prepare. A setup that is
-                // waiting is continued, and an app disconnected before is reconnected, instead of starting a second one. ?>
+                <?php // Offer Continue setup for pending connections and Reconnect for previous ones. ?>
                 <?php if ($aipkit_mcp_to_add) : ?>
                     <div class="aipkit_mcp_rows">
                         <?php foreach ($aipkit_mcp_to_add as $aipkit_mcp_client) :
                             $aipkit_mcp_app = $aipkit_mcp_apps[$aipkit_mcp_client];
                             $aipkit_mcp_client_name = $aipkit_mcp_app_names[$aipkit_mcp_client];
-                            $aipkit_mcp_client_how = $aipkit_mcp_app['state'] === 'waiting'
+                            if ($aipkit_mcp_app['state'] === 'waiting') {
                                 /* translators: %s: time since the setup started, such as "4 minutes". */
-                                ? sprintf(__('Setup started %s ago', 'gpt3-ai-content-generator'), human_time_diff($aipkit_mcp_app['since'] ?: time()))
-                                : ($aipkit_mcp_app['state'] === 'disconnected' ? __('Disconnected', 'gpt3-ai-content-generator') : ($aipkit_mcp_client === 'chatgpt' ? __('Install AI Puffer from the directory', 'gpt3-ai-content-generator') : __('Add AI Puffer as a connector', 'gpt3-ai-content-generator')));
+                                $aipkit_mcp_client_how = sprintf(__('Setup started %s ago', 'gpt3-ai-content-generator'), human_time_diff($aipkit_mcp_app['since'] ?: time()));
+                            } elseif ($aipkit_mcp_app['state'] === 'disconnected') {
+                                $aipkit_mcp_client_how = __('Disconnected', 'gpt3-ai-content-generator');
+                            } else {
+                                $aipkit_mcp_client_how = [
+                                    'chatgpt' => __('Install AI Puffer from the directory', 'gpt3-ai-content-generator'),
+                                    'claude' => __('Add AI Puffer as a connector', 'gpt3-ai-content-generator'),
+                                    'gemini' => __('Add AI Puffer as a custom app', 'gpt3-ai-content-generator'),
+                                ][$aipkit_mcp_client];
+                            }
                             ?>
                             <div class="aipkit_mcp_row">
                                 <span class="aipkit_mcp_tile aipkit_mcp_tile--<?php echo esc_attr($aipkit_mcp_client); ?>" aria-hidden="true"></span>
                                 <span class="aipkit_mcp_row_text"><strong><?php echo esc_html($aipkit_mcp_client_name); ?></strong><span><?php echo esc_html($aipkit_mcp_client_how); ?></span></span>
                                 <?php if ($aipkit_mcp_app['state'] === 'waiting') : ?>
-                                    <a class="aipkit_btn aipkit_btn-primary" href="<?php echo esc_url($aipkit_mcp_app['link']); ?>" target="_blank" rel="noopener noreferrer"><?php esc_html_e('Continue setup', 'gpt3-ai-content-generator'); ?></a>
+                                    <a class="aipkit_btn aipkit_btn-primary" href="<?php echo esc_url(\WPAICG\Mcp\Settings::assistant_url($aipkit_mcp_app['link'], $aipkit_mcp_client)); ?>" target="_blank" rel="noopener noreferrer"><?php esc_html_e('Continue setup', 'gpt3-ai-content-generator'); ?></a>
                                 <?php else : ?>
                                     <?php /* translators: %s: assistant name, such as "ChatGPT". */ ?>
                                     <button type="submit" class="aipkit_btn aipkit_btn-primary" name="client" value="<?php echo esc_attr($aipkit_mcp_client); ?>" aria-label="<?php echo esc_attr(sprintf($aipkit_mcp_app['state'] === 'disconnected' ? __('Reconnect %s', 'gpt3-ai-content-generator') : __('Set up %s', 'gpt3-ai-content-generator'), $aipkit_mcp_client_name)); ?>"><?php echo esc_html($aipkit_mcp_app['state'] === 'disconnected' ? __('Reconnect', 'gpt3-ai-content-generator') : __('Set up', 'gpt3-ai-content-generator')); ?></button>
@@ -438,13 +452,14 @@ $aipkit_mcp_pane_attention = $aipkit_mcp_pane_approvals || $aipkit_mcp_pane_revi
                         <?php endforeach; ?>
                     </div>
                 <?php endif; ?>
+                <button type="submit" class="aipkit_mcp_quiet" name="client" value="other"><?php esc_html_e('More apps', 'gpt3-ai-content-generator'); ?></button>
                 <?php if ($aipkit_mcp_connected_apps) : ?>
                     <?php if ($aipkit_mcp_to_add) : ?>
                         <details class="aipkit_mcp_more_accounts">
                             <?php /* translators: %s: assistant name, such as "ChatGPT". */ ?>
                             <summary><?php echo esc_html(sprintf(__('Using a second %s account?', 'gpt3-ai-content-generator'), $aipkit_mcp_app_names[$aipkit_mcp_connected_apps[0]])); ?> <span><?php esc_html_e('Connect another account', 'gpt3-ai-content-generator'); ?></span></summary>
                     <?php endif; ?>
-                    <p class="aipkit_cloud_notice aipkit_cloud_notice--info"><?php esc_html_e('To connect another account, sign in to that account in ChatGPT or Claude first. Reauthorizing an existing connector replaces its access to this website.', 'gpt3-ai-content-generator'); ?></p>
+                    <p class="aipkit_cloud_notice aipkit_cloud_notice--info"><?php esc_html_e('Sign in to the other account in your assistant. If prompted, choose “Add a separate connection” to keep both accounts connected.', 'gpt3-ai-content-generator'); ?></p>
                     <div class="aipkit_mcp_rows">
                         <?php foreach ($aipkit_mcp_connected_apps as $aipkit_mcp_client) : ?>
                             <div class="aipkit_mcp_row">
@@ -460,11 +475,6 @@ $aipkit_mcp_pane_attention = $aipkit_mcp_pane_approvals || $aipkit_mcp_pane_revi
                         </details>
                     <?php endif; ?>
                 <?php endif; ?>
-                <p class="aipkit_settings_provider_option_help"><?php printf(
-                    /* translators: %s: "Set it up manually" button. */
-                    esc_html__('Using another MCP app? %s.', 'gpt3-ai-content-generator'),
-                    '<button type="submit" class="aipkit_mcp_quiet" name="client" value="other">' . esc_html__('Set it up manually', 'gpt3-ai-content-generator') . '</button>'
-                ); ?></p>
                 <?php
                 // One click connects: Trusted, as the current user. The two choices stay folded behind one line.
                 $aipkit_mcp_connect_user = wp_get_current_user();

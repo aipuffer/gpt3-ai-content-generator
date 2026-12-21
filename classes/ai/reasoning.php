@@ -45,9 +45,9 @@ class AIPKit_OpenAI_Reasoning
         return (bool) preg_match('/^gpt-6-astra(?:-\d{4}-\d{2}-\d{2})?$/', strtolower($model));
     }
 
-    public static function is_gpt_6_sol_or_luna(string $model): bool
+    public static function is_gpt_6_optional_reasoning(string $model): bool
     {
-        return (bool) preg_match('/^gpt-6-(?:sol|luna)(?:-\d{4}-\d{2}-\d{2})?$/', strtolower($model));
+        return (bool) preg_match('/^gpt-6(?:-(?:sol|luna)|\.1-terra)(?:-\d{4}-\d{2}-\d{2})?$/', strtolower($model));
     }
 
     public static function is_gpt_6_1_sol(string $model): bool
@@ -55,14 +55,14 @@ class AIPKit_OpenAI_Reasoning
         return (bool) preg_match('/^gpt-6\.1-sol(?:-\d{4}-\d{2}-\d{2})?$/', strtolower($model));
     }
 
-    private static function is_gpt_6_2(string $model): bool
+    private static function is_later_gpt_6_reasoning(string $model): bool
     {
-        return (bool) preg_match('/^gpt-6\.2-(?:astra|sol)(?:-\d{4}-\d{2}-\d{2})?$/', strtolower($model));
+        return (bool) preg_match('/^gpt-6\.(?:2-(?:astra|sol)|3-astra)(?:-\d{4}-\d{2}-\d{2})?$/', strtolower($model));
     }
 
     public static function requires_reasoning(string $model): bool
     {
-        return self::is_gpt_6_astra($model) || self::is_gpt_6_1_sol($model) || self::is_gpt_6_2($model);
+        return self::is_gpt_6_astra($model) || self::is_gpt_6_1_sol($model) || self::is_later_gpt_6_reasoning($model);
     }
 
     /**
@@ -71,10 +71,10 @@ class AIPKit_OpenAI_Reasoning
      */
     private static function uses_conservative_defaults(string $model): bool
     {
-        return preg_match('/^gpt-([0-9]+)(?:\.[0-9]+)?-(?:astra|sol|luna)(?:-\d{4}-\d{2}-\d{2})?$/', strtolower($model), $matches)
+        return preg_match('/^gpt-([0-9]+)(?:\.[0-9]+)?-(?:astra|sol|luna|terra)(?:-\d{4}-\d{2}-\d{2})?$/', strtolower($model), $matches)
             && (int) $matches[1] >= 6
             && !self::requires_reasoning($model)
-            && !self::is_gpt_6_sol_or_luna($model);
+            && !self::is_gpt_6_optional_reasoning($model);
     }
 
     /**
@@ -87,7 +87,7 @@ class AIPKit_OpenAI_Reasoning
             return false;
         }
         return self::requires_reasoning($model_lower)
-            || self::is_gpt_6_sol_or_luna($model_lower)
+            || self::is_gpt_6_optional_reasoning($model_lower)
             || strpos($model_lower, 'gpt-5') !== false
             || strpos($model_lower, 'o1') !== false
             || strpos($model_lower, 'o3') !== false
@@ -176,7 +176,7 @@ class AIPKit_OpenAI_Reasoning
                 }
             }
         }
-        $is_gpt_6 = $requires_reasoning || self::is_gpt_6_sol_or_luna($model);
+        $is_gpt_6 = $requires_reasoning || self::is_gpt_6_optional_reasoning($model);
         if ($is_gpt_6 && $chat_completions) {
             if (array_key_exists('reasoning_effort', $payload)) {
                 $effort = self::normalize_effort_for_model($model, $payload['reasoning_effort']);
@@ -238,7 +238,7 @@ class AIPKit_OpenAI_Reasoning
      */
     private static function get_reasoning_rule(string $model_lower): array
     {
-        if (self::is_gpt_6_1_sol($model_lower) || self::is_gpt_6_2($model_lower)) {
+        if (self::is_gpt_6_1_sol($model_lower) || self::is_later_gpt_6_reasoning($model_lower)) {
             return [
                 'allowed' => ['low', 'medium', 'high', 'xhigh', 'max'],
                 'default' => 'medium',
@@ -252,7 +252,7 @@ class AIPKit_OpenAI_Reasoning
             ];
         }
 
-        if (self::is_gpt_6_sol_or_luna($model_lower)) {
+        if (self::is_gpt_6_optional_reasoning($model_lower)) {
             return [
                 'allowed' => ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
                 'default' => 'medium',

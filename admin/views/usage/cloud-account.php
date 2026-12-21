@@ -17,8 +17,6 @@ $aipkit_cloud_notices = [
     'forbidden' => __('You cannot manage this Cloud connection.', 'gpt3-ai-content-generator'),
 ];
 $aipkit_cloud_is_error = in_array($aipkit_cloud_notice, ['models_unavailable', 'balance_unavailable', 'sync_failed', 'unavailable', 'identity_check_unavailable', 'disconnect_failed', 'busy', 'forbidden'], true);
-$aipkit_cloud_to_credits = static function ($units): float { return ((float) $units) / 1000; };
-$aipkit_cloud_format = static fn($credits): string => Connection::format_credits((string) round($credits * 1000));
 $aipkit_cloud_date = static function ($iso): string { return wp_date(_x('M j', 'short renewal date', 'gpt3-ai-content-generator'), strtotime((string) $iso)); };
 $aipkit_cloud_checked_at = (int) (Connection::credit_state()['checkedAt'] ?? 0);
 $aipkit_cloud_checked_label = '';
@@ -26,27 +24,28 @@ if ($aipkit_cloud_checked_at > 0) {
     /* translators: %s: date and time the credit balance was checked. */
     $aipkit_cloud_checked_label = sprintf(__('Checked %s.', 'gpt3-ai-content-generator'), wp_date(get_option('date_format') . ' ' . get_option('time_format'), $aipkit_cloud_checked_at));
 }
+// Keep raw units for thresholds and bar widths. Round only the displayed labels.
 $aipkit_cloud_has_included = $aipkit_cloud_credits !== null && ((int) ($aipkit_cloud_credits['included'] ?? 0) !== 0 || (int) ($aipkit_cloud_credits['includedAllowance']['total'] ?? 0) > 0);
-$aipkit_cloud_purchased = $aipkit_cloud_credits !== null ? $aipkit_cloud_to_credits((int) ($aipkit_cloud_credits['purchased'] ?? 0) + (int) ($aipkit_cloud_credits['adjustments'] ?? 0)) : 0;
-$aipkit_cloud_available = $aipkit_cloud_credits !== null ? $aipkit_cloud_to_credits($aipkit_cloud_credits['available'] ?? 0) : null;
-$aipkit_cloud_out = $aipkit_cloud_credits !== null && (int) ($aipkit_cloud_credits['available'] ?? 0) <= 0;
+$aipkit_cloud_purchased = (int) ($aipkit_cloud_credits['purchased'] ?? 0) + (int) ($aipkit_cloud_credits['adjustments'] ?? 0);
+$aipkit_cloud_available = (int) ($aipkit_cloud_credits['available'] ?? 0);
+$aipkit_cloud_out = $aipkit_cloud_credits !== null && $aipkit_cloud_available <= 0;
 $aipkit_cloud_low = !$aipkit_cloud_out && Connection::credits_low();
 $aipkit_cloud_revoked = !empty($aipkit_cloud_display['revoked']);
 // Where the balance comes from, in the order of the bar: the free monthly credits, credits included with a plan, then
 // purchased. Each monthly part shows what is left of its allowance; the bar's empty end is what this month has used.
-$aipkit_cloud_free_total = $aipkit_cloud_credits !== null && ($aipkit_cloud_credits['allowance']['total'] ?? null) !== null ? $aipkit_cloud_to_credits($aipkit_cloud_credits['allowance']['total']) : null;
-$aipkit_cloud_included_total = $aipkit_cloud_has_included ? $aipkit_cloud_to_credits($aipkit_cloud_credits['includedAllowance']['total'] ?? 0) : 0;
+$aipkit_cloud_free_total = isset($aipkit_cloud_credits['allowance']['total']) ? (int) $aipkit_cloud_credits['allowance']['total'] : null;
+$aipkit_cloud_included_total = $aipkit_cloud_has_included ? (int) ($aipkit_cloud_credits['includedAllowance']['total'] ?? 0) : 0;
 $aipkit_cloud_sources = [];
 if ($aipkit_cloud_credits !== null) {
-    $aipkit_cloud_sources[] = ['tone' => 0, 'label' => __('Free', 'gpt3-ai-content-generator'), 'left' => $aipkit_cloud_to_credits($aipkit_cloud_credits['free'] ?? 0), 'total' => $aipkit_cloud_free_total];
+    $aipkit_cloud_sources[] = ['tone' => 0, 'label' => __('Free', 'gpt3-ai-content-generator'), 'left' => (int) ($aipkit_cloud_credits['free'] ?? 0), 'total' => $aipkit_cloud_free_total];
     if ($aipkit_cloud_has_included) {
-        $aipkit_cloud_sources[] = ['tone' => 1, 'label' => __('Included', 'gpt3-ai-content-generator'), 'left' => $aipkit_cloud_to_credits($aipkit_cloud_credits['included'] ?? 0), 'total' => $aipkit_cloud_included_total ?: null];
+        $aipkit_cloud_sources[] = ['tone' => 1, 'label' => __('Included', 'gpt3-ai-content-generator'), 'left' => (int) ($aipkit_cloud_credits['included'] ?? 0), 'total' => $aipkit_cloud_included_total ?: null];
     }
     $aipkit_cloud_sources[] = ['tone' => 2, 'label' => __('Purchased', 'gpt3-ai-content-generator'), 'left' => $aipkit_cloud_purchased, 'total' => null];
 }
 $aipkit_cloud_scale = max(
     array_sum(array_map(static fn($source) => max(0, $source['left']), $aipkit_cloud_sources)),
-    (float) $aipkit_cloud_free_total + $aipkit_cloud_included_total + max(0, $aipkit_cloud_purchased)
+    (int) $aipkit_cloud_free_total + $aipkit_cloud_included_total + max(0, $aipkit_cloud_purchased)
 );
 // The next renewal: the plan's credits when there are any, else the free ones.
 $aipkit_cloud_renewal = $aipkit_cloud_credits !== null ? ($aipkit_cloud_credits['includedAllowance']['nextRefresh'] ?? $aipkit_cloud_credits['allowance']['nextRefresh'] ?? null) : null;
@@ -57,16 +56,16 @@ $aipkit_cloud_allowances = [];
 if ($aipkit_cloud_free_total !== null) {
     $aipkit_cloud_allowances[] = $aipkit_cloud_new_date($aipkit_cloud_credits['allowance']['nextRefresh'] ?? null)
         /* translators: 1: monthly free credits, 2: renewal date. */
-        ? sprintf(__('Free: %1$s a month, renews %2$s', 'gpt3-ai-content-generator'), number_format_i18n($aipkit_cloud_free_total), $aipkit_cloud_date($aipkit_cloud_credits['allowance']['nextRefresh']))
+        ? sprintf(__('Free: %1$s a month, renews %2$s', 'gpt3-ai-content-generator'), Connection::format_credits($aipkit_cloud_free_total), $aipkit_cloud_date($aipkit_cloud_credits['allowance']['nextRefresh']))
         /* translators: %s: monthly free credits. */
-        : sprintf(__('Free: %s a month', 'gpt3-ai-content-generator'), number_format_i18n($aipkit_cloud_free_total));
+        : sprintf(__('Free: %s a month', 'gpt3-ai-content-generator'), Connection::format_credits($aipkit_cloud_free_total));
 }
 if ($aipkit_cloud_included_total > 0) {
     $aipkit_cloud_allowances[] = $aipkit_cloud_new_date($aipkit_cloud_credits['includedAllowance']['nextRefresh'] ?? null)
         /* translators: 1: credits included with the plan each month, 2: renewal date. */
-        ? sprintf(__('Included: %1$s a month, renews %2$s', 'gpt3-ai-content-generator'), number_format_i18n($aipkit_cloud_included_total), $aipkit_cloud_date($aipkit_cloud_credits['includedAllowance']['nextRefresh']))
+        ? sprintf(__('Included: %1$s a month, renews %2$s', 'gpt3-ai-content-generator'), Connection::format_credits($aipkit_cloud_included_total), $aipkit_cloud_date($aipkit_cloud_credits['includedAllowance']['nextRefresh']))
         /* translators: %s: credits included with the plan each month. */
-        : sprintf(__('Included: %s a month', 'gpt3-ai-content-generator'), number_format_i18n($aipkit_cloud_included_total));
+        : sprintf(__('Included: %s a month', 'gpt3-ai-content-generator'), Connection::format_credits($aipkit_cloud_included_total));
 }
 if ($aipkit_cloud_header_date !== '') {
     /* translators: %s: monthly credit renewal date. */
@@ -128,8 +127,8 @@ $aipkit_cloud_pill = $aipkit_cloud_revoked ? [__('Reconnect needed', 'gpt3-ai-co
                     <span class="aipkit_usage_detail_row"><span class="aipkit_usage_stack_swatch" data-tone="<?php echo esc_attr((string) $aipkit_cloud_source['tone']); ?>" aria-hidden="true"></span><span class="aipkit_usage_detail_label"><?php echo esc_html($aipkit_cloud_source['label']); ?></span><b><?php
                         echo esc_html($aipkit_cloud_source['total'] !== null
                             /* translators: 1: credits left, 2: monthly allowance. */
-                            ? sprintf(__('%1$s of %2$s', 'gpt3-ai-content-generator'), $aipkit_cloud_format($aipkit_cloud_source['left']), number_format_i18n($aipkit_cloud_source['total']))
-                            : $aipkit_cloud_format($aipkit_cloud_source['left']));
+                            ? sprintf(__('%1$s of %2$s', 'gpt3-ai-content-generator'), Connection::format_credits($aipkit_cloud_source['left']), Connection::format_credits($aipkit_cloud_source['total']))
+                            : Connection::format_credits($aipkit_cloud_source['left']));
                     ?></b></span>
                 <?php endforeach; ?>
                 <?php foreach ($aipkit_cloud_notes as $aipkit_cloud_note) : ?>
@@ -152,14 +151,14 @@ $aipkit_cloud_pill = $aipkit_cloud_revoked ? [__('Reconnect needed', 'gpt3-ai-co
         <div class="aipkit_usage_stack is-empty" aria-hidden="true"></div>
         <p class="aipkit_usage_card_meta" data-cloud-checked-label role="status"><?php echo esc_html($aipkit_cloud_line['text']); ?></p>
     <?php else : ?>
-        <p class="aipkit_usage_card_value<?php echo $aipkit_cloud_out ? ' aipkit_usage_card_value--out' : ($aipkit_cloud_low ? ' aipkit_usage_card_value--low' : ''); ?>" title="<?php echo esc_attr($aipkit_cloud_checked_label); ?>"><?php echo esc_html($aipkit_cloud_format($aipkit_cloud_available)); ?><span class="aipkit_usage_card_unit"><?php
+        <p class="aipkit_usage_card_value<?php echo $aipkit_cloud_out ? ' aipkit_usage_card_value--out' : ($aipkit_cloud_low ? ' aipkit_usage_card_value--low' : ''); ?>" title="<?php echo esc_attr($aipkit_cloud_checked_label); ?>"><?php echo esc_html(Connection::format_credits($aipkit_cloud_available)); ?><span class="aipkit_usage_card_unit"><?php
             // Worded like the website card: "left of" the monthly allowances, or just "left" once purchased credits count too.
-            $aipkit_cloud_monthly_total = (float) $aipkit_cloud_free_total + $aipkit_cloud_included_total;
+            $aipkit_cloud_monthly_total = (int) $aipkit_cloud_free_total + $aipkit_cloud_included_total;
             if ($aipkit_cloud_purchased > 0 || $aipkit_cloud_monthly_total <= 0) {
                 esc_html_e('left', 'gpt3-ai-content-generator');
             } else {
                 /* translators: %s: the monthly credit allowance, for example 25. */
-                echo esc_html(sprintf(__('left of %s', 'gpt3-ai-content-generator'), $aipkit_cloud_format($aipkit_cloud_monthly_total)));
+                echo esc_html(sprintf(__('left of %s', 'gpt3-ai-content-generator'), Connection::format_credits($aipkit_cloud_monthly_total)));
             }
             ?></span></p>
         <div class="aipkit_usage_stack<?php echo $aipkit_cloud_low ? ' is-low' : ''; ?>" aria-hidden="true">

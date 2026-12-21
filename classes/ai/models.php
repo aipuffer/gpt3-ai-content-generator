@@ -21,6 +21,14 @@ final class AIPKit_Model_Catalog
     private static $definitions_locale = null;
     private static $definitions = [];
 
+    // A recommendation is a picker suggestion, not permission to switch tiers or publishers.
+    // Only use these alternatives when the selected key lacks the catalog default.
+    public const TEXT_FALLBACKS = [
+        'OpenAI' => [], 'Claude' => [], 'OpenRouter' => [], 'xAI' => [],
+        'Google' => ['gemini-3.1-flash-lite'],
+        'DeepSeek' => ['deepseek-v4-flash'],
+    ];
+
     /**
      * Provider preference for fresh text-generation configurations.
      *
@@ -130,11 +138,11 @@ final class AIPKit_Model_Catalog
                 'text',
                 'text_generation',
                 'aipkit_openai_model_list',
-                'gpt-5.6-luna',
+                'gpt-6-luna',
                 [
-                    'gpt-5.6-sol',
-                    'gpt-5.6-luna',
-                    'gpt-5.6-terra',
+                    'gpt-6-luna',
+                    'gpt-6.1-terra',
+                    'gpt-6.2-sol',
                 ],
                 ['legacy_grouped' => true]
             ),
@@ -225,11 +233,11 @@ final class AIPKit_Model_Catalog
                 'text',
                 'text_generation',
                 'aipkit_openrouter_model_list',
-                'openai/gpt-5.6-luna',
+                'openai/gpt-6-luna',
                 [
-                    ['id' => 'openai/gpt-5.6-luna', 'name' => 'GPT-5.6 Luna'],
-                    ['id' => 'deepseek/deepseek-v4-flash-0731', 'name' => 'DeepSeek V4 Flash 0731'],
-                    ['id' => 'anthropic/claude-sonnet-5', 'name' => 'Claude Sonnet 5'],
+                    ['id' => 'openai/gpt-6-luna', 'name' => 'GPT-6 Luna'],
+                    ['id' => 'anthropic/claude-haiku-5.5', 'name' => 'Claude Haiku 5.5'],
+                    ['id' => 'deepseek/deepseek-v4.1-flash', 'name' => 'DeepSeek V4.1 Flash'],
                 ]
             ),
             'OpenRouterImage' => self::model_definition(
@@ -253,11 +261,11 @@ final class AIPKit_Model_Catalog
                 'text',
                 'text_generation',
                 'aipkit_google_model_list',
-                'gemini-3.7-flash',
+                'gemini-3.5-flash-lite',
                 [
-                    ['id' => 'gemini-3.8-flash', 'name' => 'Gemini 3.8 Flash'],
-                    ['id' => 'gemini-3.7-flash', 'name' => 'Gemini 3.7 Flash'],
                     ['id' => 'gemini-3.5-flash-lite', 'name' => 'Gemini 3.5 Flash-Lite'],
+                    ['id' => 'gemini-3.1-flash-lite', 'name' => 'Gemini 3.1 Flash-Lite'],
+                    ['id' => 'gemini-3.8-flash', 'name' => 'Gemini 3.8 Flash'],
                 ],
                 [
                     'deprecated_ids' => [
@@ -357,11 +365,11 @@ final class AIPKit_Model_Catalog
                 'text',
                 'text_generation',
                 'aipkit_claude_model_list',
-                'claude-sonnet-5',
+                'claude-haiku-5-5',
                 [
-                    ['id' => 'claude-sonnet-5', 'name' => 'Claude Sonnet 5'],
                     ['id' => 'claude-haiku-5-5', 'name' => 'Claude Haiku 5.5'],
-                    ['id' => 'claude-opus-5', 'name' => 'Claude Opus 5'],
+                    ['id' => 'claude-sonnet-5-5', 'name' => 'Claude Sonnet 5.5'],
+                    ['id' => 'claude-opus-5-5', 'name' => 'Claude Opus 5.5'],
                 ]
             ),
             'DeepSeek' => self::model_definition(
@@ -369,9 +377,9 @@ final class AIPKit_Model_Catalog
                 'text',
                 'text_generation',
                 'aipkit_deepseek_model_list',
-                'deepseek-v4-flash',
+                'deepseek-flash',
                 [
-                    ['id' => 'deepseek-v4-flash', 'name' => 'DeepSeek V4 Flash'],
+                    ['id' => 'deepseek-flash', 'name' => 'DeepSeek Flash'],
                     ['id' => 'deepseek-v4-pro', 'name' => 'DeepSeek V4 Pro'],
                 ],
                 ['deprecated_ids' => ['deepseek-chat', 'deepseek-reasoner']]
@@ -384,7 +392,7 @@ final class AIPKit_Model_Catalog
                 'grok-4.3',
                 [
                     ['id' => 'grok-4.3', 'name' => 'Grok 4.3'],
-                    ['id' => 'grok-4.5', 'name' => 'Grok 4.5'],
+                    ['id' => 'grok-4.7', 'name' => 'Grok 4.7'],
                 ],
                 [
                     'deprecated_ids' => [
@@ -619,6 +627,7 @@ final class AIPKit_Model_Catalog
      * @return array{
      *   defaults:array<string,string>,
      *   seeds:array<string,array<int,string>>,
+     *   textFallbacks:array<string,array<int,string>>,
      *   providerCatalogs:array<string,array<string,string>>,
      *   providerPriority:array<string,array<int,string>>,
      *   providerAccess:array<string,array<string,mixed>>
@@ -660,6 +669,7 @@ final class AIPKit_Model_Catalog
         return [
             'defaults' => $defaults,
             'seeds' => $seeds,
+            'textFallbacks' => self::TEXT_FALLBACKS,
             'providerCatalogs' => self::get_provider_catalogs_by_capability(),
             'providerPriority' => self::PROVIDER_PRIORITY,
             'providerAccess' => $provider_access,
@@ -875,7 +885,7 @@ final class AIPKit_Model_Catalog
             case 'Claude':
                 return self::classify_anthropic_family($model_id);
             case 'DeepSeek':
-                if (strpos($model_id, 'v4') !== false) {
+                if ($model_id === 'deepseek-flash' || strpos($model_id, 'v4') !== false) {
                     return self::family('deepseek-v4', 'DeepSeek V4', 10);
                 }
                 if (strpos($model_id, 'v3') !== false || strpos($model_id, 'deepseek-chat') !== false) {
@@ -1715,9 +1725,11 @@ final class AIPKit_Model_Registry
             $preference_key = $capability === 'text_generation' ? 'model'
                 : ($capability === 'embeddings' ? ($provider_key === 'azure' ? 'embeddings' : 'embedding_model')
                     : ($capability === 'tts' && $provider_key === 'elevenlabs' ? 'model_id' : ''));
-            $model_resolution = self::resolve_new_model_for_catalog(
+            $model_resolution = self::select_new_model(
                 $catalog_key,
-                $configured && empty($state['connection_changed']),
+                self::get_catalog_records($catalog_key, [
+                    'include_persisted' => $configured && empty($state['connection_changed']),
+                ]),
                 (string) ($config[$preference_key] ?? '')
             );
 
@@ -1739,7 +1751,8 @@ final class AIPKit_Model_Registry
             $preferred_key !== ''
             && isset($resolutions[$preferred_key])
             && !empty($resolutions[$preferred_key]['configured'])
-            && $resolutions[$preferred_key]['model'] !== ''
+            && ($resolutions[$preferred_key]['model'] !== ''
+                || ($capability === 'text_generation' && isset(AIPKit_Model_Catalog::TEXT_FALLBACKS[$preferred_name])))
         ) {
             return $resolutions[$preferred_key];
         }
@@ -1764,15 +1777,9 @@ final class AIPKit_Model_Registry
         return reset($resolutions);
     }
 
-    /**
-     * @return array{model:string,source:string}
-     */
-    private static function resolve_new_model_for_catalog(string $catalog_key, bool $include_persisted, string $preferred_model = ''): array
+    /** @return array{model:string,source:string} */
+    public static function select_new_model(string $catalog_key, array $records, string $preferred_model = ''): array
     {
-        $records = self::get_catalog_records($catalog_key, [
-            'include_bootstrap' => true,
-            'include_persisted' => $include_persisted,
-        ]);
         $record_ids = [];
         foreach ($records as $record) {
             $model_id = sanitize_text_field((string) ($record['id'] ?? ''));
@@ -1786,26 +1793,29 @@ final class AIPKit_Model_Registry
             }
         }
 
-        if ($preferred_model !== '' && isset($record_ids[$preferred_model])) {
-            return ['model' => $record_ids[$preferred_model], 'source' => 'saved_default'];
+        // An upgrade can remove a saved choice from the short built-in list. Only a real
+        // provider catalog can tell us it is unavailable for this key.
+        $bootstrap = ($records[0]['source'] ?? '') === 'bootstrap';
+        if ($preferred_model !== '' && (isset($record_ids[$preferred_model])
+            || ($bootstrap && isset(AIPKit_Model_Catalog::TEXT_FALLBACKS[$catalog_key])
+                && !AIPKit_Model_Catalog::is_deprecated_id($catalog_key, $preferred_model)))) {
+            return ['model' => $record_ids[$preferred_model] ?? $preferred_model, 'source' => 'saved_default'];
         }
         $default_model = AIPKit_Model_Catalog::get_default_id($catalog_key);
         if ($default_model !== '' && isset($record_ids[$default_model])) {
             return ['model' => $record_ids[$default_model], 'source' => 'catalog_default'];
         }
 
-        foreach (AIPKit_Model_Catalog::get_recommended_ids($catalog_key) as $model_id) {
+        $fallbacks = AIPKit_Model_Catalog::TEXT_FALLBACKS[$catalog_key] ?? AIPKit_Model_Catalog::get_recommended_ids($catalog_key);
+        foreach ($fallbacks as $model_id) {
             $model_id = sanitize_text_field((string) $model_id);
             if ($model_id !== '' && isset($record_ids[$model_id])) {
                 return ['model' => $record_ids[$model_id], 'source' => 'recommended'];
             }
         }
 
-        foreach ($records as $record) {
-            $model_id = sanitize_text_field((string) ($record['id'] ?? ''));
-            if ($model_id !== '') {
-                return ['model' => $model_id, 'source' => 'available'];
-            }
+        if (!isset(AIPKit_Model_Catalog::TEXT_FALLBACKS[$catalog_key]) && $record_ids) {
+            return ['model' => reset($record_ids), 'source' => 'available'];
         }
 
         return ['model' => '', 'source' => 'none'];

@@ -243,8 +243,7 @@
       console.error("AIPKit Popup Open: scrollToBottom function not found.");
     }
 
-    // Only focus if not on mobile frontend.
-    // Admin preview (even on mobile emulation) can focus if desired, but general mobile frontend should not autofocus.
+    // A host controls focus and viewport layout for its own popup.
     const isAdminPreview = container.closest(
       "#aipkit_admin_chat_preview_container"
     );
@@ -252,7 +251,7 @@
       getPopupViewportWidth(window.visualViewport);
     const isMobile = viewportWidth <= MOBILE_BREAKPOINT;
 
-    if (!isMobile || isAdminPreview) {
+    if ((!isMobile || isAdminPreview) && !container._aipkitPopupHost) {
       // Desktop chats and admin previews retain input focus.
       // Delay slightly for layout to settle, especially after UI changes.
       owner.after("focus", () => {
@@ -277,7 +276,7 @@
     const wrapper = container.closest(".aipkit_popup_wrapper");
     owner.cancel("focus");
     owner.cancel("intro");
-    container._aipkitPopupDrag?.resetPosition();
+    container._aipkitPopupDrag?.onClose();
     container.classList.add("aipkit-popup-closing");
     wrapper?.classList.add("aipkit-popup-closing");
     aipkit_chatUI_setPopupLauncherState(container, stateRef, false);
@@ -323,6 +322,7 @@
 
     const owner = getLifetime(container);
     if (!owner.once("drag")) return;
+    const host = container._aipkitPopupHost;
 
     const MOVE_THRESHOLD_PX = 3;
     const CLICK_SUPPRESS_MS = 250;
@@ -335,6 +335,7 @@
       startLeft: 0,
       rectWidth: 0,
       rectHeight: 0,
+      constrain: null,
       lastDragEndedAt: 0,
       bodyCursor: "",
       bodyUserSelect: "",
@@ -387,6 +388,7 @@
     }
 
     function clampPosition(top, left) {
+      if (dragState.constrain) return dragState.constrain(top, left);
       let minTop = 0;
       let minLeft = 0;
       let maxTop = 0;
@@ -442,6 +444,7 @@
       }
 
       dragState.isDragging = false;
+      dragState.constrain = null;
       restoreBodyInteraction();
       removeDragListeners();
 
@@ -485,7 +488,7 @@
     }
 
     function handleWindowResize() {
-      if (!wrapper.classList.contains("aipkit-popup-dragged")) {
+      if (!dragState.isDragging && !wrapper.classList.contains("aipkit-popup-dragged")) {
         return;
       }
 
@@ -498,6 +501,10 @@
       }
 
       const rect = container.getBoundingClientRect();
+      if (host) {
+        dragState.constrain = host.beginDrag?.(rect);
+        if (!dragState.constrain) return;
+      }
       const currentPosition = getCurrentPosition(rect);
 
       dragState.isDragging = true;
@@ -525,6 +532,8 @@
 
     container._aipkitPopupDrag = {
       resetPosition,
+      // The host can keep the panel at its last position during the closing animation.
+      onClose: host ? stopDrag : resetPosition,
       shouldIgnoreDocumentClick: () =>
         Date.now() - dragState.lastDragEndedAt < CLICK_SUPPRESS_MS,
     };
@@ -649,6 +658,7 @@
 
         const owner = getLifetime(container);
         if (!owner.once("handlers")) { owner.resume(); return owner; }
+        const host = container._aipkitPopupHost;
         try {
         const isAdminPreview = !!container.closest('#aipkit_admin_chat_preview_container');
 
@@ -785,6 +795,7 @@
                     // For other modes, consider it seen if frequency gating applies
                     markSeen();
                 }
+                host?.dismissHint?.();
             };
 
             // Attach dismiss handler
@@ -794,6 +805,7 @@
                     owner.listen(closeBtn, 'click', (e) => {
                         e.stopPropagation();
                         dismissHintFromUser();
+                        host?.focusAfterClick?.(e, triggerButton);
                     });
                 }
             }
@@ -828,7 +840,7 @@
             window.aipkit_chatUI_setPopupLauncherState(container, stateRef, !!stateRef.isPopupOpen);
         }
 
-        if (typeof window.aipkit_chatUI_setupPopupMobileViewport === 'function') {
+        if (!host && typeof window.aipkit_chatUI_setupPopupMobileViewport === 'function') {
             window.aipkit_chatUI_setupPopupMobileViewport(container, stateRef);
         }
 
@@ -873,6 +885,7 @@
                 event.stopPropagation();
                 if (stateRef.isPopupOpen) {
                     closePopupAndReshowHint();
+                    host?.focusAfterClick?.(event, triggerButton);
                 }
             });
         }
@@ -892,10 +905,12 @@
                 closePopupAndReshowHint(false);
             } else {
                 window.aipkit_chatUI_openPopup(container, messagesEl, inputField, stateRef);
+                host?.focusAfterClick?.(e, closeButton);
             }
         });
 
-        // Close popup on outside click
+        // Hosted popups and builder previews stay open while their surrounding controls are used.
+        if (host || isAdminPreview) return owner;
         owner.listen(document, 'click', (event) => {
             if (!stateRef.isPopupOpen) {
                 return;
@@ -905,10 +920,6 @@
                 typeof container._aipkitPopupDrag.shouldIgnoreDocumentClick === 'function' &&
                 container._aipkitPopupDrag.shouldIgnoreDocumentClick()
             ) {
-                return;
-            }
-            // Keep popup state stable in admin preview when users interact with builder controls.
-            if (isAdminPreview) {
                 return;
             }
             if (container.contains(event.target) || triggerButton.contains(event.target)) {

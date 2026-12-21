@@ -138,9 +138,6 @@
     const defaultModel = String(
       dashboard?.modelCatalog?.defaults?.[catalogKey] || ""
     ).trim();
-    const seedIds = uniqueIds(
-      collectModelIds(dashboard?.modelCatalog?.seeds?.[catalogKey] || [])
-    );
     const synced = isProviderSynced(dashboard, providerKey);
     const modelIds = uniqueIds(
       collectModelIds(
@@ -149,24 +146,18 @@
           : dashboard?.modelCatalog?.seeds?.[catalogKey] || []
       )
     );
-    const recommendedIds = uniqueIds(
-      collectModelIds(
-        synced
-          ? dashboard?.recommendedModels?.[providerKey] || []
-          : dashboard?.modelCatalog?.seeds?.[catalogKey] || []
-      )
-    );
-    const availableIds = uniqueIds([...modelIds, ...recommendedIds]);
-    const availableLookup = new Set(availableIds);
+    const fallbacks = dashboard.modelCatalog?.textFallbacks?.[catalogKey];
+    const recommendedIds = fallbacks || (synced
+      ? uniqueIds(collectModelIds(dashboard?.recommendedModels?.[providerKey] || []))
+      : modelIds);
+    // The synchronized list is authoritative. Suggested models may be stale or cost more.
+    const availableLookup = new Set(fallbacks ? modelIds : [...modelIds, ...recommendedIds]);
 
-    if (savedDefault && availableLookup.has(savedDefault)) {
+    if (savedDefault && (availableLookup.has(savedDefault) || (fallbacks && !synced))) {
       return { modelId: savedDefault, catalogKey, source: 'saved_default' };
     }
 
-    if (
-      defaultModel &&
-      (availableLookup.has(defaultModel) || (!synced && seedIds.includes(defaultModel)))
-    ) {
+    if (defaultModel && availableLookup.has(defaultModel)) {
       return { modelId: defaultModel, catalogKey, source: "catalog_default" };
     }
 
@@ -180,6 +171,8 @@
         source: "recommended",
       };
     }
+
+    if (fallbacks) return { modelId: "", catalogKey, source: "none" };
 
     if (modelIds[0]) {
       return { modelId: modelIds[0], catalogKey, source: "available" };
@@ -215,7 +208,9 @@
     const server = dashboard.newAiSelection;
     const allowed = (options.allowedProviders || []).map((item) => typeof item === 'object' ? item.value || item.key : item).filter(Boolean);
     const serverKey = normalizeProviderKey(server?.provider_key || server?.provider);
+    const catalogKey = dashboard.modelCatalog?.providerCatalogs?.[serverKey]?.[capability];
     if (capability === 'text_generation' && serverKey === preferredKey && server?.model
+        && !(dashboard.modelCatalog?.textFallbacks?.[catalogKey] && isProviderSynced(dashboard, serverKey))
         && isProviderConfigured(dashboard, serverKey)
         && (!allowed.length || allowed.some((value) => normalizeProviderKey(value) === serverKey))) {
       return { provider: serverKey, providerKey: serverKey,
@@ -245,7 +240,8 @@
     }
     let selection = resolutions.find(
       (item) =>
-        item.providerKey === preferredKey && item.configured && item.modelId
+        item.providerKey === preferredKey && item.configured &&
+        (item.modelId || dashboard.modelCatalog?.textFallbacks?.[item.catalogKey])
     );
     if (!selection) {
       selection = resolutions.find((item) => item.configured && item.modelId);

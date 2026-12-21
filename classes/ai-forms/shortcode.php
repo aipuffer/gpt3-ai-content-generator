@@ -31,13 +31,9 @@ class AIPKit_AI_Form_Shortcode
         }
     }
 
-    private function ensure_public_assets_registered(): void
+    public static function register_public_assets(): void
     {
         $version = defined('WPAICG_VERSION') ? (string) WPAICG_VERSION : '1.0.0';
-
-        if (class_exists(AIPKit_Shared_Assets_Manager::class)) {
-            AIPKit_Shared_Assets_Manager::register($version);
-        }
 
         if (!wp_style_is('aipkit-public-ai-forms', 'registered')) {
             wp_register_style(
@@ -59,12 +55,12 @@ class AIPKit_AI_Form_Shortcode
         }
     }
 
-    private function is_pro_plan_active(): bool
+    private static function is_pro_plan_active(): bool
     {
         return class_exists(PaidShortcode::class) && PaidShortcode::is_available();
     }
 
-    private function is_script_localized(string $handle, string $object_name): bool
+    private static function is_script_localized(string $handle, string $object_name): bool
     {
         $scripts = wp_scripts();
         if (!$scripts) {
@@ -75,9 +71,29 @@ class AIPKit_AI_Form_Shortcode
         return is_string($data) && strpos($data, "var {$object_name} =") !== false;
     }
 
-    private function enqueue_public_assets(array $frontend_display_settings): void
+    /** The saved preview and the public shortcode use the same submission settings. */
+    public static function public_config(): array
     {
-        $this->ensure_public_assets_registered();
+        $settings = class_exists(AIPKit_AI_Form_Settings_Ajax_Handler::class)
+            ? AIPKit_AI_Form_Settings_Ajax_Handler::get_settings() : [];
+        return [
+            'ajaxUrl' => admin_url('admin-ajax.php'),
+            'ajaxNonce' => wp_create_nonce('aipkit_frontend_chat_nonce'),
+            'is_user_logged_in' => is_user_logged_in(),
+            'is_pro_plan' => self::is_pro_plan_active(),
+            'allowed_models' => $settings['frontend_display']['allowed_models'] ?? '',
+            'text' => [
+                'processing' => __('Processing...', 'gpt3-ai-content-generator'),
+                'error' => __('An error occurred.', 'gpt3-ai-content-generator'),
+                'saveAsPost' => __('Save', 'gpt3-ai-content-generator'),
+            ],
+        ];
+    }
+
+    /** Early page detection and shortcode rendering can run in either order on block themes. */
+    public static function enqueue_public_assets(bool $show_model = false): void
+    {
+        self::register_public_assets();
 
         if (!wp_style_is('aipkit-public-ai-forms', 'enqueued')) {
             wp_enqueue_style('aipkit-public-ai-forms');
@@ -88,26 +104,17 @@ class AIPKit_AI_Form_Shortcode
             wp_set_script_translations('aipkit-public-ai-forms-js', 'gpt3-ai-content-generator', WPAICG_PLUGIN_DIR . 'languages');
         }
         if (class_exists(AIPKit_Shared_Assets_Manager::class)) {
+            AIPKit_Shared_Assets_Manager::register(defined('WPAICG_VERSION') ? (string) WPAICG_VERSION : '1.0.0');
             AIPKit_Shared_Assets_Manager::attach_public_asset_urls('aipkit-public-ai-forms-js');
         }
 
-        if (!$this->is_script_localized('aipkit-public-ai-forms-js', 'aipkit_ai_forms_public_config')) {
-            wp_localize_script('aipkit-public-ai-forms-js', 'aipkit_ai_forms_public_config', [
-                'ajaxUrl' => admin_url('admin-ajax.php'),
-                'ajaxNonce' => wp_create_nonce('aipkit_frontend_chat_nonce'),
-                'is_user_logged_in' => is_user_logged_in(),
-                'is_pro_plan' => $this->is_pro_plan_active(),
-                'allowed_models' => $frontend_display_settings['allowed_models'] ?? '',
-                'text' => [
-                    'processing' => __('Processing...', 'gpt3-ai-content-generator'),
-                    'error' => __('An error occurred.', 'gpt3-ai-content-generator'),
-                    'saveAsPost' => __('Save', 'gpt3-ai-content-generator'),
-                ],
-            ]);
+        if (!self::is_script_localized('aipkit-public-ai-forms-js', 'aipkit_ai_forms_public_config')) {
+            wp_localize_script('aipkit-public-ai-forms-js', 'aipkit_ai_forms_public_config', self::public_config());
         }
 
-        if (
-            !$this->is_script_localized('aipkit-public-ai-forms-js', 'aipkit_ai_forms_models') &&
+        if ($show_model &&
+            !wp_script_is('aipkit-ai-forms-late-models', 'registered') &&
+            !self::is_script_localized('aipkit-public-ai-forms-js', 'aipkit_ai_forms_models') &&
             class_exists('\\WPAICG\\AIPKit_Providers')
         ) {
             $all_models = [
@@ -125,68 +132,51 @@ class AIPKit_AI_Form_Shortcode
 
             $all_models['deepseek'] = \WPAICG\AIPKit_Providers::get_deepseek_models();
             $all_models['xai'] = \WPAICG\AIPKit_Providers::get_xai_models();
-            wp_localize_script('aipkit-public-ai-forms-js', 'aipkit_ai_forms_models', $all_models);
+            // A footer widget may be the first picker after an ordinary form's script has printed.
+            $handle = 'aipkit-public-ai-forms-js';
+            if (wp_script_is($handle, 'done')) {
+                $handle = 'aipkit-ai-forms-late-models';
+                wp_register_script($handle, false, [], defined('WPAICG_VERSION') ? WPAICG_VERSION : '1.0.0', true);
+                wp_enqueue_script($handle);
+            }
+            wp_localize_script($handle, 'aipkit_ai_forms_models', $all_models);
         }
     }
 
-    private function get_late_style_handles(): array
+    /**
+     * Only print inline once the normal WordPress pass has finished. A metadata callback
+     * may run during the head or footer and discard its output, including any captured assets.
+     */
+    private function render_late_asset_fallbacks(bool $include_pdf_download): array
     {
-        $handles = ['aipkit-public-ai-forms'];
-
-        if (class_exists(PaidShortcode::class)) {
-            $handles = array_merge($handles, PaidShortcode::get_style_handles());
+        $styles = $scripts = '';
+        if (doing_action('wp_head') || doing_action('wp_print_styles') || doing_action('wp_print_footer_scripts')
+            || (doing_action('wp_footer') && !did_action('wp_print_footer_scripts'))) {
+            return [$styles, $scripts];
         }
 
-        return $handles;
-    }
-
-    private function get_late_script_handles(bool $include_pdf_download = false): array
-    {
-        $handles = ['aipkit-public-ai-forms-js'];
-
-        if (class_exists(PaidShortcode::class)) {
-            $handles = array_merge($handles, PaidShortcode::get_script_handles($include_pdf_download));
+        if (did_action('wp_print_styles') || did_action('wp_head')) {
+            $handles = ['aipkit-public-ai-forms'];
+            if (class_exists(PaidShortcode::class)) {
+                $handles = array_merge($handles, PaidShortcode::get_style_handles());
+            }
+            ob_start();
+            wp_styles()->do_items($handles);
+            $styles = trim((string) ob_get_clean());
         }
-
-        return $handles;
-    }
-
-    private function capture_printed_styles(array $handles): string
-    {
-        if (empty($handles)) {
-            return '';
+        if (did_action('wp_print_footer_scripts') || did_action('wp_footer')) {
+            $handles = ['aipkit-public-ai-forms-js'];
+            if (wp_script_is('aipkit-ai-forms-late-models', 'enqueued')) {
+                $handles[] = 'aipkit-ai-forms-late-models';
+            }
+            if (class_exists(PaidShortcode::class)) {
+                $handles = array_merge($handles, PaidShortcode::get_script_handles($include_pdf_download));
+            }
+            ob_start();
+            wp_scripts()->do_items($handles);
+            $scripts = trim((string) ob_get_clean());
         }
-
-        if (!did_action('wp_print_styles') && !did_action('wp_head')) {
-            return '';
-        }
-
-        ob_start();
-        wp_styles()->do_items($handles);
-        return trim((string) ob_get_clean());
-    }
-
-    private function capture_printed_scripts(array $handles): string
-    {
-        if (empty($handles)) {
-            return '';
-        }
-
-        if (!did_action('wp_print_footer_scripts') && !did_action('wp_footer')) {
-            return '';
-        }
-
-        ob_start();
-        wp_scripts()->do_items($handles);
-        return trim((string) ob_get_clean());
-    }
-
-    private function render_late_asset_fallbacks(bool $include_pdf_download = false): array
-    {
-        return [
-            'styles' => $this->capture_printed_styles($this->get_late_style_handles()),
-            'scripts' => $this->capture_printed_scripts($this->get_late_script_handles($include_pdf_download)),
-        ];
+        return [$styles, $scripts];
     }
 
     /**
@@ -224,7 +214,7 @@ class AIPKit_AI_Form_Shortcode
         $show_provider = filter_var($atts['show_provider'], FILTER_VALIDATE_BOOLEAN);
         $show_model = filter_var($atts['show_model'], FILTER_VALIDATE_BOOLEAN);
         $show_save_button = filter_var($atts['save_button'], FILTER_VALIDATE_BOOLEAN);
-        $show_pdf_download = filter_var($atts['pdf_download'], FILTER_VALIDATE_BOOLEAN) && $this->is_pro_plan_active();
+        $show_pdf_download = filter_var($atts['pdf_download'], FILTER_VALIDATE_BOOLEAN) && self::is_pro_plan_active();
         $show_copy_button = filter_var($atts['copy_button'], FILTER_VALIDATE_BOOLEAN);
 
         // 1. Validate ID Attribute
@@ -240,36 +230,23 @@ class AIPKit_AI_Form_Shortcode
             return $this->handle_error($form_data);
         }
 
-        $frontend_display_settings = [];
-        if (class_exists(AIPKit_AI_Form_Settings_Ajax_Handler::class)) {
-            $all_settings = AIPKit_AI_Form_Settings_Ajax_Handler::get_settings();
-            $frontend_display_settings = $all_settings['frontend_display'] ?? [];
-        }
-        $allowed_providers_str = $frontend_display_settings['allowed_providers'] ?? '';
-        $this->enqueue_public_assets($frontend_display_settings);
+        $settings = ($show_provider || $theme === 'custom') && class_exists(AIPKit_AI_Form_Settings_Ajax_Handler::class)
+            ? AIPKit_AI_Form_Settings_Ajax_Handler::get_settings() : [];
+        $allowed_providers_str = $settings['frontend_display']['allowed_providers'] ?? '';
+        self::enqueue_public_assets($show_model);
         if (class_exists(PaidShortcode::class)) {
             PaidShortcode::enqueue_public_assets($show_pdf_download);
         }
-        $late_asset_fallbacks = $this->render_late_asset_fallbacks($show_pdf_download);
+        [$styles, $scripts] = $this->render_late_asset_fallbacks($show_pdf_download);
 
-        $custom_css = '';
-        if ($theme === 'custom' && class_exists(AIPKit_AI_Form_Settings_Ajax_Handler::class)) {
-            $settings = AIPKit_AI_Form_Settings_Ajax_Handler::get_settings();
-            $custom_css = $settings['custom_theme']['custom_css'] ?? '';
-        }
+        $custom_css = $theme === 'custom' ? ($settings['custom_theme']['custom_css'] ?? '') : '';
 
-        // 6. Prepare data for the renderer
         $unique_form_html_id = 'aipkit-ai-form-' . esc_attr($form_id);
         $ajax_nonce = wp_create_nonce('aipkit_process_ai_form_' . $form_id);
 
-        // 7. Render HTML, passing the new theme and display flags
         $form_html = Shortcode\render_form_html_logic($form_data, $unique_form_html_id, $ajax_nonce, $theme, $show_provider, $show_model, $show_save_button, $show_pdf_download, $show_copy_button, $custom_css, $allowed_providers_str, $atts);
 
-        return implode("\n", array_filter([
-            $late_asset_fallbacks['styles'] ?? '',
-            $form_html,
-            $late_asset_fallbacks['scripts'] ?? '',
-        ]));
+        return implode("\n", array_filter([$styles, $form_html, $scripts]));
     }
 
     /**

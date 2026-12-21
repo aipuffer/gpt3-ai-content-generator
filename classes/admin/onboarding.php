@@ -6,8 +6,11 @@ namespace WPAICG\Admin;
 
 use WPAICG\AIPKit_Providers;
 use WPAICG\AIPKit_Role_Manager;
+use WPAICG\Chat\Storage\SiteWideBotManager;
 use WPAICG\Cloud\Connection;
-use WPAICG\Core\AIPKit_AI_Caller;
+use WPAICG\Core\Models\AIPKit_Model_Catalog;
+use WPAICG\Core\Models\AIPKit_Model_Registry;
+use WPAICG\Mcp\Store;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -16,16 +19,12 @@ if (!defined('ABSPATH')) {
 final class Onboarding
 {
     public const OPTION = 'aipkit_onboarding';
+    public const WELCOME = 'aipkit_onboarding_welcome';
     public const PAGE = 'aipkit-setup';
     private const NONCE = 'aipkit_onboarding';
 
-    /** Goal -> modules it needs (keys of aipkit_dashboard::$default_module_settings) and where it lands. */
-    private const GOALS = [
-        'website'  => ['modules' => [], 'module' => ''],
-        'chatbot'  => ['modules' => ['chat_bot'], 'module' => 'chatbot'],
-        'forms'    => ['modules' => ['ai_forms'], 'module' => 'ai-forms'],
-        'write'    => ['modules' => ['content_writer', 'autogpt'], 'module' => 'content-writer'],
-    ];
+    /** Goal -> keys of aipkit_dashboard::$default_module_settings. */
+    private const GOALS = ['website' => [], 'chatbot' => ['chat_bot'], 'forms' => ['ai_forms']];
     /** Byok providers offered during setup (keys of AIPKit_Providers defaults). */
     public const KEY_PROVIDERS = ['OpenAI' => 'OpenAI', 'Claude' => 'Anthropic', 'Google' => 'Google', 'OpenRouter' => 'OpenRouter', 'DeepSeek' => 'DeepSeek', 'xAI' => 'xAI'];
 
@@ -35,7 +34,6 @@ final class Onboarding
         add_action('admin_init', [self::class, 'maybe_redirect']);
         add_action('admin_enqueue_scripts', [self::class, 'enqueue_assets']);
         add_action('wp_ajax_aipkit_onboarding', [self::class, 'handle']);
-        add_filter('admin_body_class', [self::class, 'body_class']);
         add_filter('admin_title', [self::class, 'admin_title']);
         wpaicg_gacg_fs()->add_action('account_page_load_before_departure', [self::class, 'return_from_account_change']);
     }
@@ -52,11 +50,14 @@ final class Onboarding
     {
         $state = get_option(self::OPTION, []);
         if (!is_array($state)) { return []; }
-        // Unfinished setups from the released six-card screen keep their writing intent.
-        if (isset($state['goals']) && is_array($state['goals'])) {
-            $state['goals'] = array_values(array_unique(array_intersect(array_map(static function ($goal) {
-                return in_array($goal, ['products', 'auto'], true) ? 'write' : $goal;
-            }, $state['goals']), array_keys(self::GOALS))));
+        // Resume only supported choices and outcomes from older setup screens.
+        foreach (['goals', 'results', 'saved'] as $key) {
+            if (isset($state[$key])) {
+                $state[$key] = array_values(array_intersect(array_keys(self::GOALS), (array) $state[$key]));
+            }
+        }
+        if (isset($state['previews'])) {
+            $state['previews'] = array_intersect_key((array) $state['previews'], ['forms' => true]);
         }
         return $state;
     }
@@ -96,6 +97,9 @@ final class Onboarding
         $hook = add_submenu_page('', __('Set up AI Puffer', 'gpt3-ai-content-generator'), '', 'read', self::PAGE, [self::class, 'render']);
         if ($hook) {
             add_action('load-' . $hook, static function (): void {
+                // After WordPress resolves the hidden route, highlight its actual menu.
+                remove_submenu_page('', self::PAGE);
+                $GLOBALS['parent_file'] = 'wpaicg';
                 $GLOBALS['title'] = __('Set up AI Puffer', 'gpt3-ai-content-generator');
             });
         }
@@ -107,23 +111,43 @@ final class Onboarding
      */
     public static function maybe_redirect(): void
     {
-        if (wp_doing_ajax() || (self::state()['status'] ?? '') !== 'pending' || !AIPKit_Role_Manager::user_can_manage_settings()) { return; }
-        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only routing check.
-        $page = isset($_GET['page']) ? sanitize_key(wp_unslash($_GET['page'])) : '';
-        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only routing check.
-        if ($page !== 'wpaicg' || isset($_GET['aipkit_module'])) { return; }
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only dashboard routing.
+        if (wp_doing_ajax() || sanitize_key(wp_unslash($_GET['page'] ?? '')) !== 'wpaicg' || !AIPKit_Role_Manager::user_can_manage_settings()) { return; }
+        // phpcs:ignore WordPress.Security.NonceVerification.Missing -- complete() verifies the nonce for this setup before any write.
+        $finishing = sanitize_text_field(wp_unslash($_SERVER['REQUEST_METHOD'] ?? '')) === 'POST' && isset($_POST['aipkit_finish']);
+        // A reload preserves the setup referrer. Keep Back responsive on both visits.
+        if ($finishing || wp_get_referer() === self::url()) {
+            add_action('admin_enqueue_scripts', static function (): void {
+                wp_dequeue_style('wp-view-transitions-admin');
+            });
+        }
+        if ($finishing) {
+            // The first navigation saves before the ordinary dashboard redirect can run.
+            $changed = self::complete();
+            if (is_wp_error($changed)) {
+                wp_safe_redirect(add_query_arg('aipkit_finish_retry', '1', self::url()) . '#finish', 303);
+                exit;
+            }
+            add_action('admin_head', static function () use ($changed): void {
+                // Replace the POST history entry so reload and Forward are ordinary GETs.
+                $script = 'history.replaceState(history.state, "", location.href);';
+                if ($changed && !empty(Connection::display()['connected'])) {
+                    $fields = ['action' => 'aipkit_onboarding', 'op' => 'progress', '_wpnonce' => wp_create_nonce(self::NONCE)];
+                    $script .= 'fetch(' . wp_json_encode(admin_url('admin-ajax.php')) . ',{method:"POST",body:new URLSearchParams('
+                        . wp_json_encode($fields) . '),keepalive:true}).catch(()=>{});';
+                }
+                wp_print_inline_script_tag($script);
+            });
+            return;
+        }
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Direct module links bypass the first-run redirect.
+        if (isset($_GET['aipkit_module']) || (self::state()['status'] ?? '') !== 'pending') { return; }
         if (function_exists('wpaicg_gacg_fs')) {
             $fs = wpaicg_gacg_fs();
             if (!$fs->is_registered() && !$fs->is_anonymous() && !$fs->is_pending_activation()) { return; }
         }
         wp_safe_redirect(self::url());
         exit;
-    }
-
-    public static function body_class($classes)
-    {
-        $screen = function_exists('get_current_screen') ? get_current_screen() : null;
-        return $screen && strpos((string) $screen->id, self::PAGE) !== false ? $classes . ' aipkit-setup-screen' : $classes;
     }
 
     /** Hidden pages have no menu title for WordPress to use in the browser tab. */
@@ -145,23 +169,32 @@ final class Onboarding
     public static function enqueue_assets(string $hook): void
     {
         if ($hook !== 'admin_page_' . self::PAGE || !AIPKit_Role_Manager::user_can_manage_settings()) { return; }
+        // Setup animates its own steps. A WordPress page snapshot can intercept the first click.
+        wp_dequeue_style('wp-view-transitions-admin');
         $css = WPAICG_PLUGIN_DIR . 'dist/css/admin-onboarding.bundle.css';
         $js = WPAICG_PLUGIN_DIR . 'dist/js/admin-onboarding.bundle.js';
         wp_enqueue_style('aipkit-onboarding', WPAICG_PLUGIN_URL . 'dist/css/admin-onboarding.bundle.css', [], file_exists($css) ? (string) filemtime($css) : WPAICG_VERSION);
         wp_enqueue_script('aipkit-onboarding', WPAICG_PLUGIN_URL . 'dist/js/admin-onboarding.bundle.js', ['wp-i18n'], file_exists($js) ? (string) filemtime($js) : WPAICG_VERSION, true);
         wp_set_script_translations('aipkit-onboarding', 'gpt3-ai-content-generator', WPAICG_PLUGIN_DIR . 'languages');
-        // The chatbot step shows the real chatbot, with the same public bundle as the Chatbot module's preview.
+        // Keep the chatbot runtime and Markdown parser off the initial setup page.
         if (class_exists(\WPAICG\Includes\AIPKit_Shared_Assets_Manager::class)) {
             \WPAICG\Includes\AIPKit_Shared_Assets_Manager::register(WPAICG_VERSION);
+            \WPAICG\Includes\AIPKit_Shared_Assets_Manager::attach_public_asset_urls('aipkit-onboarding');
         }
-        $chat_css = WPAICG_PLUGIN_DIR . 'dist/css/public-main.bundle.css';
-        $chat_js = WPAICG_PLUGIN_DIR . 'dist/js/public-main.bundle.js';
-        wp_enqueue_style('aipkit-public-main-css', WPAICG_PLUGIN_URL . 'dist/css/public-main.bundle.css', ['dashicons'], file_exists($chat_css) ? (string) filemtime($chat_css) : WPAICG_VERSION);
-        wp_enqueue_script('aipkit-public-main', WPAICG_PLUGIN_URL . 'dist/js/public-main.bundle.js', ['wp-i18n', 'aipkit_markdown-it'], file_exists($chat_js) ? (string) filemtime($chat_js) : WPAICG_VERSION, true);
+        wp_register_script('aipkit-public-main', WPAICG_PLUGIN_URL . 'dist/js/public-main.bundle.js', ['wp-i18n', 'aipkit_markdown-it'], WPAICG_VERSION, true);
         wp_set_script_translations('aipkit-public-main', 'gpt3-ai-content-generator', WPAICG_PLUGIN_DIR . 'languages');
-        if (class_exists(\WPAICG\Includes\AIPKit_Shared_Assets_Manager::class)) {
-            \WPAICG\Includes\AIPKit_Shared_Assets_Manager::attach_public_asset_urls('aipkit-public-main');
+        $translations = wp_scripts()->print_translations('aipkit-public-main', false);
+        if ($translations) { wp_add_inline_script('aipkit-onboarding', $translations, 'before'); }
+    }
+
+    private static function preview_assets(): array
+    {
+        $assets = [];
+        foreach (['css' => 'css/public-main.bundle.css', 'markdown' => 'vendor/js/markdown-it.min.js', 'js' => 'js/public-main.bundle.js'] as $key => $path) {
+            $file = WPAICG_PLUGIN_DIR . 'dist/' . $path;
+            $assets[$key] = add_query_arg('ver', file_exists($file) ? filemtime($file) : WPAICG_VERSION, WPAICG_PLUGIN_URL . 'dist/' . $path);
         }
+        return $assets;
     }
 
     public static function render(): void
@@ -171,27 +204,36 @@ final class Onboarding
         }
         $chosen = self::chosen();
         $provider = $chosen[0] ?? '';
-        $ai_ready = $provider === 'AIPufferCloud' ? self::cloud_view_data()['ready'] : ($provider !== '' && trim((string) (AIPKit_Providers::get_provider_data($provider)['api_key'] ?? '')) !== '');
+        $cloud = self::cloud_view_data();
+        $ai_ready = $provider === 'AIPufferCloud' ? $cloud['ready'] : ($provider !== '' && trim((string) (AIPKit_Providers::get_provider_data($provider)['api_key'] ?? '')) !== '');
         $assistants = \WPAICG\Mcp\Settings::onboarding_connections();
+        $state = self::state();
+        $finished = ($state['status'] ?? '') === 'done';
         wp_localize_script('aipkit-onboarding', 'aipkitSetup', [
+            'finished' => $finished,
+            'finishNonce' => wp_create_nonce(self::finish_action($state)),
+            'finishRetry' => isset($_GET['aipkit_finish_retry']), // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Display only.
             'ajaxUrl' => admin_url('admin-ajax.php'),
             'nonce' => wp_create_nonce(self::NONCE),
             'syncNonce' => wp_create_nonce('aipkit_nonce'),
+            'chatAssets' => self::preview_assets(),
+            'allowanceOffer' => $cloud['allowanceOffer'],
+            'chatModel' => $ai_ready ? implode(':', array_slice($chosen, 0, 2)) : '',
             'dashboardUrl' => admin_url('admin.php?page=wpaicg'),
-            'cloudConnected' => !empty(Connection::display()['connected']),
+            'cloudConnected' => !empty($cloud['connected']),
             'resume' => self::resume(),
             'cloudConsent' => self::pending_cloud_consent(),
             'mcpNonce' => wp_create_nonce('aipkit_mcp_settings'),
             'assistants' => $assistants,
             'websiteReadGrant' => self::verified_website_read($assistants),
-            'goals' => array_values(array_intersect((array) (self::state()['goals'] ?? []), array_keys(self::GOALS))),
-            'websiteLater' => !empty(self::state()['website_later']),
-            'power' => self::state()['power'] ?? 'cloud',
-            'availableCredits' => self::cloud_view_data()['availableCredits'],
+            'goals' => $state['goals'] ?? [],
+            'websiteLater' => !empty($state['website_later']),
+            'power' => $state['power'] ?? 'cloud',
             'connection' => $ai_ready ? ($provider === 'AIPufferCloud' ? __('AI Puffer Cloud', 'gpt3-ai-content-generator') : (self::KEY_PROVIDERS[$provider] ?? $provider) . ' · ' . $chosen[1]) : '',
             // Outcome names only (tried, published, created), so Done describes what setup actually did.
-            'results' => array_values((array) (self::state()['results'] ?? [])),
-            'saved' => array_values((array) (self::state()['saved'] ?? [])),
+            'results' => array_values((array) ($state['results'] ?? [])),
+            'saved' => self::saved_tools(),
+            'previews' => ($finished || self::resume()) ? self::previews() : [],
         ]);
         include WPAICG_PLUGIN_DIR . 'admin/views/onboarding/page.php';
     }
@@ -205,15 +247,12 @@ final class Onboarding
             $provider_keys[$provider] = trim((string) (AIPKit_Providers::get_provider_data($provider)['api_key'] ?? '')) !== '';
         }
         return [
-            // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Display-only hint after the SDK's ownership callback.
-            'account_change_pending' => sanitize_key(wp_unslash($_GET['aipkit_account_change'] ?? '')) === 'pending',
             'resume' => self::resume(),
             'cloud' => $cloud,
             'registered' => $cloud['registered'],
             'providers' => self::KEY_PROVIDERS,
             'has_provider_key' => $provider_keys,
             'key_provider' => self::state()['provider'] ?? AIPKit_Providers::get_current_provider(),
-            'products' => self::products(),
         ];
     }
 
@@ -240,7 +279,7 @@ final class Onboarding
         }
         if ($website) {
             $ready = $cloud && \WPAICG\Mcp\Identity::active() && array_filter(\WPAICG\Mcp\Settings::onboarding_connections(), static fn (array $item): bool => $item['state'] === 'active');
-            $items[] = ['done' => (bool) $ready, 'title' => $ready ? __('ChatGPT or Claude connected', 'gpt3-ai-content-generator') : __('Connect ChatGPT or Claude', 'gpt3-ai-content-generator'),
+            $items[] = ['done' => (bool) $ready, 'title' => $ready ? __('Assistant connected', 'gpt3-ai-content-generator') : __('Connect an assistant', 'gpt3-ai-content-generator'),
                 /* translators: %s: this website's address, such as example.com. */
                 'text' => sprintf(__('Then ask it to write a post, update products or redesign a page on %s.', 'gpt3-ai-content-generator'), (string) wp_parse_url(home_url('/'), PHP_URL_HOST)),
                 'action' => __('Connect now', 'gpt3-ai-content-generator'), 'url' => self::url() . ($website ? '#website' : '#connect')];
@@ -248,13 +287,12 @@ final class Onboarding
         // Each picked tool needs the site's AI connection: Cloud, or a provider key.
         $provider = AIPKit_Providers::get_current_provider();
         $ai_ready = $provider === 'AIPufferCloud' ? $cloud : trim((string) (AIPKit_Providers::get_provider_data($provider)['api_key'] ?? '')) !== '';
-        $names = ['chatbot' => __('Chatbot', 'gpt3-ai-content-generator'), 'forms' => __('AI Forms', 'gpt3-ai-content-generator'), 'write' => __('Content Writer', 'gpt3-ai-content-generator')];
+        $names = ['chatbot' => __('Chatbot', 'gpt3-ai-content-generator'), 'forms' => __('AI Forms', 'gpt3-ai-content-generator')];
         $saved = (array) ($state['saved'] ?? []);
         // Done titles say what happened: live only after it was added to the site, tested after a real reply.
         $outcomes = [
-            'chatbot' => in_array('chatbot', $saved, true) ? __('Chatbot is live', 'gpt3-ai-content-generator') : (in_array('chatbot', (array) ($state['results'] ?? []), true) ? __('Chatbot tested', 'gpt3-ai-content-generator') : ''),
+            'chatbot' => in_array('chatbot', $saved, true) ? __('Chatbot enabled', 'gpt3-ai-content-generator') : (in_array('chatbot', (array) ($state['results'] ?? []), true) ? __('Chatbot tested', 'gpt3-ai-content-generator') : ''),
             'forms' => in_array('forms', $saved, true) ? __('AI form created', 'gpt3-ai-content-generator') : '',
-            'write' => in_array('write', $saved, true) ? __('First draft saved', 'gpt3-ai-content-generator') : (in_array('auto', $saved, true) ? __('Automation created', 'gpt3-ai-content-generator') : ''),
         ];
         foreach (array_intersect(array_keys($names), $goals) as $goal) {
             $items[] = ['done' => $ai_ready,
@@ -296,35 +334,27 @@ final class Onboarding
         <?php
     }
 
-    /** Reuse confirmed cached allowances; rendering must never fetch usage or infer a plan. */
-    public static function allowance_offer(): array
+    /** Keep the signup offer separate from current balances and subscription amounts. */
+    private static function format_allowance_offer(?array $credits, ?int $actions, bool $signup): array
     {
-        $display = Connection::display();
-        return self::format_allowance_offer($display['connected'] ? $display['credits'] : null, \WPAICG\Mcp\Settings::usage_data());
-    }
-
-    private static function format_allowance_offer(?array $credits, ?array $usage): array
-    {
-        $free = $credits['allowance']['total'] ?? null;
-        $included = $credits['includedAllowance']['total'] ?? '0';
-        $actions = $usage['monthly_allowance'] ?? null;
-        $included_known = is_string($included) && ctype_digit($included);
-        $confirmed = ((is_string($free) && ctype_digit($free)) || ($included_known && (int) $included > 0)) && $included_known && is_int($actions) && $actions >= 0 && ($actions > 0 || !empty($usage['period_ends_at']));
-        return [
-            'label' => $confirmed ? __('Included every month', 'gpt3-ai-content-generator') : __('Free monthly allowances', 'gpt3-ai-content-generator'),
-            'amounts' => $confirmed
-                /* translators: 1: monthly AI credit allowance. 2: monthly website action allowance. */
-                ? sprintf(__('%1$s AI credits + %2$s website actions', 'gpt3-ai-content-generator'), Connection::format_credits((int) $free + (int) $included), number_format_i18n($actions))
-                : __('25 AI credits + 2,000 website actions', 'gpt3-ai-content-generator'),
-            'credits' => $confirmed
-                /* translators: %s: monthly AI credit allowance. */
-                ? sprintf(__('%s AI credits a month', 'gpt3-ai-content-generator'), Connection::format_credits((int) $free + (int) $included))
-                : __('25 free AI credits a month', 'gpt3-ai-content-generator'),
-            'actions' => $confirmed
-                /* translators: %s: monthly website action allowance. */
-                ? sprintf(__('%s website actions a month', 'gpt3-ai-content-generator'), number_format_i18n($actions))
-                : __('2,000 free website actions a month', 'gpt3-ai-content-generator'),
+        $issued = ($credits['allowance']['state'] ?? '') === 'issued' && ($credits['allowance']['total'] ?? '') === '25000';
+        if ((!$signup && !$issued) || !empty($credits['restricted']) || (int) ($credits['includedAllowance']['total'] ?? 0) > 0) {
+            return [
+                'label' => __('AI Puffer', 'gpt3-ai-content-generator'),
+                'amount' => __('Use AI credits', 'gpt3-ai-content-generator'),
+                'description' => __('No API key needed. Use frontier models from OpenAI, Anthropic and Google.', 'gpt3-ai-content-generator'),
+            ];
+        }
+        $offer = [
+            'label' => __('Free monthly allowance', 'gpt3-ai-content-generator'),
+            'amount' => __('25 AI credits', 'gpt3-ai-content-generator'),
+            'description' => __('No API key needed. Start free with frontier models from OpenAI, Anthropic and Google.', 'gpt3-ai-content-generator'),
         ];
+        if ($signup || $actions === 2000) {
+            $offer['combinedLabel'] = __('Free monthly allowances', 'gpt3-ai-content-generator');
+            $offer['combinedAmount'] = __('25 AI credits + 2,000 website actions', 'gpt3-ai-content-generator');
+        }
+        return $offer;
     }
 
     /** Cached connection state for both initial rendering and manual setup actions. */
@@ -362,14 +392,18 @@ final class Onboarding
         }
         return [
             'websiteReady' => $connected && $display['email_verified'] === true,
+            'websiteTermsAccepted' => self::website_terms_accepted($display),
             'connected' => $connected, 'registered' => !empty($display['registered']), 'pendingEmail' => $pending,
             'email' => (string) ($display['email'] ?? ''), 'manageEmailUrl' => (string) ($display['manage_email_url'] ?? ''),
             'emailVerified' => $display['email_verified'] === true,
             'accountChangeMessage' => Connection::account_change_message(),
             'emailUpdate' => $display['email_update'] ?? null,
             'connectionDiagnostic' => \WPAICG\Cloud\ConnectionDiagnostics::report(),
-            'allowanceOffer' => self::allowance_offer(),
-            'availableCredits' => $connected && $credits_ready && is_array($credits) && isset($credits['available']) ? Connection::format_credits($credits['available']) : null,
+            'allowanceOffer' => self::format_allowance_offer(
+                $connected && $credits_ready ? $credits : null,
+                $connected && !$pending ? (\WPAICG\Mcp\Settings::usage_data()['monthly_allowance'] ?? null) : null,
+                !$connected || $pending
+            ),
             'resendEmailUrl' => (string) ($display['resend_email_url'] ?? ''), 'ready' => $ready, 'message' => $message,
             'retry' => $connected && ($display['email_verified'] === null || (!$ready && (!$credits_ready || !is_array($credits) || $display['email_verified'] === true || $has_credits))),
         ];
@@ -389,7 +423,9 @@ final class Onboarding
                 if (!empty($state['goals'])) {
                     Connection::record_onboarding([
                         'goals' => $state['goals'], 'power' => $state['power'] ?? 'later',
-                        'results' => $state['results'] ?? [], 'saved' => $state['saved'] ?? [],
+                        // Reporting counts activation as a result. Locally only an actual reply counts as tested.
+                        'results' => array_values(array_unique(array_merge($state['results'] ?? [], $state['saved'] ?? []))),
+                        'saved' => $state['saved'] ?? [],
                         'status' => $state['status'] ?? 'pending',
                     ]);
                 }
@@ -411,22 +447,34 @@ final class Onboarding
                 if (Connection::transition('disconnect') !== 'disconnected') {
                     wp_send_json_error(['message' => __('Could not disconnect. Your connection has been preserved. Try again.', 'gpt3-ai-content-generator')], 400);
                 }
-                self::save(['cloud_consent' => null]);
+                self::save(['cloud_consent' => null, 'website_terms' => null]);
                 wp_send_json_success(self::cloud_view_data());
                 break;
             case 'use_key': self::op_use_key(); break;
             case 'chat_widget': self::op_chat_widget(); break;
+            case 'chat_welcome':
+                require_once __DIR__ . '/onboarding-welcome.php';
+                wp_send_json_success(OnboardingWelcome::refine(self::default_bot_id(), self::state(), self::post('version'), (int) self::post('budget_ms')));
+                break;
             case 'chat_result': self::record_result('chatbot'); wp_send_json_success(); break;
-            case 'publish_bot': self::op_publish_bot(); break;
-            case 'draft': self::op_draft(); break;
+            case 'defer_bot':
+            case 'publish_bot':
+            case 'undo_bot': self::op_bot_action($op); break;
             case 'template': self::op_template(); break;
-            case 'product': self::op_product(); break;
-            case 'save_product': self::op_save_product(); break;
             case 'updates': self::op_updates(); break;
-            case 'finish': self::op_finish('done'); break;
-            case 'skip': self::op_finish('skipped'); break;
+            case 'finish':
+                $changed = self::complete();
+                if (is_wp_error($changed)) { wp_send_json_error(['message' => $changed->get_error_message()], 409); }
+                wp_send_json_success(['changed' => $changed]);
+                break;
+            case 'skip':
+                delete_option(self::WELCOME);
+                self::save(['status' => 'skipped', 'finished' => time(), 'goals' => [], 'previews' => [], 'bot_undo' => null]);
+                wp_send_json_success(['url' => admin_url('admin.php?page=wpaicg')]);
+                break;
             case 'hide_checklist': self::save(['checklist_hidden' => true]); wp_send_json_success(); break;
             // Mixed picks: "Do this later" on the website step survives a reload or an email-confirmation return.
+            case 'ai_later': self::save(['power' => 'later']); wp_send_json_success(); break;
             case 'website_later': self::save(['website_later' => self::post('later') === 'yes']); wp_send_json_success(); break;
             case 'assistant_status': self::op_assistant_status(); break;
             default: wp_send_json_error(['message' => __('Unknown setup step.', 'gpt3-ai-content-generator')], 400);
@@ -443,20 +491,30 @@ final class Onboarding
     private static function op_goals(): void
     {
         $raw = isset($_POST['goals']) && is_array($_POST['goals']) ? array_map('sanitize_key', wp_unslash($_POST['goals'])) : [];
-        $goals = array_values(array_unique(array_intersect($raw, array_keys(self::GOALS))));
+        $goals = array_values(array_intersect(array_keys(self::GOALS), $raw));
         if (!$goals) { wp_send_json_error(['message' => __('Choose at least one option.', 'gpt3-ai-content-generator')], 400); }
         if (class_exists('\\WPAICG\\aipkit_dashboard')) {
-            $modules = array_fill_keys(array_keys(\WPAICG\aipkit_dashboard::$default_module_settings), false);
-            $modules['stats_viewer'] = true;
-            $modules['sources'] = true;
-            foreach ($goals as $goal) { foreach (self::GOALS[$goal]['modules'] as $module) { $modules[$module] = true; } }
+            // Only configure a pristine first install from scratch. Reopening setup adds tools
+            // without disabling the modules the owner already configured.
             $opts = get_option('aipkit_options');
             $opts = is_array($opts) ? $opts : [];
+            $defaults = \WPAICG\aipkit_dashboard::$default_module_settings;
+            $existing = $opts['module_settings'] ?? [];
+            $modules = is_array($existing) ? array_replace($defaults, $existing) : $defaults;
+            $state = self::state();
+            if (!empty($state['website_basics']) && !isset($state['goals']) && ($state['status'] ?? '') === 'pending' && $modules == $defaults) {
+                $modules = array_fill_keys(array_keys($defaults), false);
+                $modules['stats_viewer'] = true;
+                $modules['sources'] = true;
+            }
+            foreach ($goals as $goal) { foreach (self::GOALS[$goal] as $module) { $modules[$module] = true; } }
             $opts['module_settings'] = $modules;
             update_option('aipkit_options', $opts, 'no');
         }
-        self::save(['goals' => $goals, 'status' => 'pending', 'website_later' => false]);
-        wp_send_json_success(['goals' => $goals]);
+        $changes = ['goals' => $goals, 'status' => 'pending', 'website_later' => false, 'run' => wp_generate_uuid4()];
+        if ((self::state()['status'] ?? '') === 'done') { $changes['previews'] = []; }
+        self::save($changes);
+        wp_send_json_success(['goals' => $goals, 'finishNonce' => wp_create_nonce(self::finish_action($changes))]);
     }
 
     /** Resume only the consent this administrator gave for this exact pending account. */
@@ -465,6 +523,21 @@ final class Onboarding
         $consent = self::state()['cloud_consent'] ?? null;
         return is_array($consent) && ($consent['version'] ?? '') === Connection::CONSENT_VERSION && ($consent['user'] ?? 0) === get_current_user_id()
             && ($consent['email'] ?? '') !== '' && ($consent['email'] ?? '') === Connection::display()['email'];
+    }
+
+    /** Only suppresses repeated copy. MCP registration and access still require their own actions. */
+    private static function website_terms_key(string $email): string
+    {
+        return hash('sha256', serialize([get_current_user_id(), $email, Connection::CONSENT_VERSION, Store::CONSENT_VERSION]));
+    }
+
+    private static function website_terms_accepted(array $display): bool
+    {
+        if (!empty($display['email']) && (self::state()['website_terms'] ?? '') === self::website_terms_key($display['email'])) {
+            return true;
+        }
+        return !empty($display['connected']) && Store::has_consent()
+            && (Store::config()['consent']['user_id'] ?? 0) === get_current_user_id();
     }
 
     /** One-click Cloud connect (same rules and consent as Settings), then make Cloud the default. */
@@ -476,18 +549,24 @@ final class Onboarding
         $website_only = self::post('website_only') === 'yes' && in_array('website', (array) (self::state()['goals'] ?? []), true);
         $connected = $display['connected'];
         // Confirmation returns through Freemius's own activation handler. Checking never resends email.
-        if (self::post('check_email') === 'yes' && !$display['registered']) {
+        if (self::post('check_email') === 'yes' && (!$display['registered'] || (!$connected && !self::pending_cloud_consent()))) {
             wp_send_json_success(self::cloud_view_data());
         }
-        $status = $connected ? 'connected' : Connection::transition('connect', $consent, self::post('marketing') === 'yes', self::post('email'), 'onboarding');
-        if ($status === 'confirm_email') {
-            self::save(['power' => $website_only ? (self::state()['power'] ?? 'cloud') : 'cloud', 'cloud_consent' => $consent ? ['version' => Connection::CONSENT_VERSION, 'user' => get_current_user_id(), 'email' => Connection::display()['email']] : null]);
-            wp_send_json_success(self::cloud_view_data());
-        }
-        if ($status !== 'connected') {
+        $status = $connected ? 'connected' : Connection::transition('connect', $consent, !$website_only && self::post('marketing') === 'yes', self::post('email'), 'onboarding');
+        if ($status !== 'connected' && $status !== 'confirm_email') {
             wp_send_json_error(['status' => $status, 'connectionDiagnostic' => \WPAICG\Cloud\ConnectionDiagnostics::report(), 'message' => Connection::connection_message($status) ?: __('Could not connect to AI Puffer Cloud. Please try again.', 'gpt3-ai-content-generator')], 400);
         }
-        self::save(['power' => $website_only ? (self::state()['power'] ?? 'cloud') : 'cloud', 'cloud_consent' => null]);
+        $signup = ['power' => $website_only ? (self::state()['power'] ?? 'cloud') : 'cloud', 'cloud_consent' => null];
+        $email = Connection::display()['email'] ?? '';
+        if ($status === 'confirm_email' && $consent) {
+            $signup['cloud_consent'] = ['version' => Connection::CONSENT_VERSION, 'user' => get_current_user_id(), 'email' => $email];
+        }
+        if ($website_only && !$connected && $consent && $email !== '' && self::post('check_email') !== 'yes'
+            && self::post('website_terms') === Store::CONSENT_VERSION) {
+            $signup['website_terms'] = self::website_terms_key($email);
+        }
+        self::save($signup);
+        if ($status === 'confirm_email') { wp_send_json_success(self::cloud_view_data()); }
         $credits_ready = !$connected || Connection::transition('verify') !== 'balance_unavailable';
         // Re-entry and an explicit retry refresh the catalog before making Cloud active.
         $synced = !$connected || Connection::transition('sync') === 'synced';
@@ -504,27 +583,38 @@ final class Onboarding
     {
         $provider = self::post('provider');
         if (!isset(self::KEY_PROVIDERS[$provider]) || empty(AIPKit_Providers::get_provider_data($provider)['api_key'])) {
-            wp_send_json_error(['message' => __('Add a working API key first.', 'gpt3-ai-content-generator')], 400);
+            wp_send_json_error(['code' => 'saved_key_missing', 'message' => __('Add a working API key first.', 'gpt3-ai-content-generator')], 400);
         }
         $connection = AIPKit_Providers::get_provider_connection_states()[strtolower($provider)] ?? [];
         if (empty($connection['last_success']) || !empty($connection['connection_changed'])) {
-            wp_send_json_error(['message' => __('Check your API key before continuing.', 'gpt3-ai-content-generator')], 400);
+            wp_send_json_error(['code' => 'key_changed', 'message' => __('Check your API key before continuing.', 'gpt3-ai-content-generator')], 400);
         }
+        $model = self::key_model($provider);
+        if (is_wp_error($model)) {
+            wp_send_json_error(['code' => $model->get_error_code(), 'message' => $model->get_error_message()], 400);
+        }
+        self::use_provider($provider, $model);
+        self::save(['power' => 'key']);
+        wp_send_json_success(['provider' => $provider, 'model' => $model, 'label' => self::KEY_PROVIDERS[$provider] . ' · ' . $model]);
+    }
+
+    /**
+     * Check and Continue must agree on whether setup can use the verified catalog.
+     * @return string|\WP_Error
+     */
+    public static function key_model(string $provider)
+    {
         $models = AIPKit_Providers::query_models([
             'catalog_keys' => [$provider], 'required_capabilities' => ['text_generation'],
             'statuses' => ['available'], 'include_bootstrap' => false,
         ]);
-        $ids = array_column($models, 'id');
-        $model = (string) (AIPKit_Providers::get_provider_data($provider)['model'] ?? '');
-        if (!in_array($model, $ids, true)) { $model = AIPKit_Providers::get_default_model_id($provider); }
-        if (!in_array($model, $ids, true)) {
-            $recommended = array_values(array_filter($models, static fn($row) => !empty($row['recommended'])));
-            $model = (string) ($recommended[0]['id'] ?? $ids[0] ?? '');
+        if (!$models) { return new \WP_Error('no_models', __('No models are available for this key yet. Try Check key again.', 'gpt3-ai-content-generator')); }
+        $saved = (string) (AIPKit_Providers::get_provider_data($provider)['model'] ?? '');
+        $model = AIPKit_Model_Registry::select_new_model($provider, $models, $saved)['model'];
+        if ($model === '') {
+            return new \WP_Error('no_default', __('The default model is unavailable for this key. Select a model in Settings or choose another provider.', 'gpt3-ai-content-generator'));
         }
-        if ($model === '') { wp_send_json_error(['message' => __('No models are available for this key yet. Try Check key again.', 'gpt3-ai-content-generator')], 400); }
-        self::use_provider($provider, $model);
-        self::save(['power' => 'key']);
-        wp_send_json_success(['provider' => $provider, 'model' => $model, 'label' => self::KEY_PROVIDERS[$provider] . ' · ' . $model]);
+        return $model;
     }
 
     /** Site default provider/model and the default chatbot follow the choice made during setup. */
@@ -548,6 +638,26 @@ final class Onboarding
             if (file_exists($path)) { require_once $path; }
         }
         return class_exists('\\WPAICG\\Chat\\Storage\\DefaultBotSetup') ? (int) \WPAICG\Chat\Storage\DefaultBotSetup::get_default_bot_id() : 0;
+    }
+
+    private static function live_popup(int $bot): bool
+    {
+        return $bot && get_post_status($bot) === 'publish'
+            && get_post_meta($bot, '_aipkit_popup_enabled', true) === '1'
+            && get_post_meta($bot, '_aipkit_site_wide_enabled', true) === '1';
+    }
+
+    /** A site owner may have enabled or removed the bubble since the last setup visit. */
+    private static function saved_tools(): array
+    {
+        $state = self::state();
+        $saved = array_values(array_diff((array) ($state['saved'] ?? []), ['chatbot']));
+        $form = $state['previews']['forms']['form'] ?? 0;
+        if ($form && (get_post_type($form) !== 'aipkit_ai_form' || get_post_status($form) === 'trash')) {
+            $saved = array_values(array_diff($saved, ['forms']));
+        }
+        if (self::live_popup(self::default_bot_id())) { $saved[] = 'chatbot'; }
+        return $saved;
     }
 
     /** @return array{0: string, 1: string}|null The provider and model chosen during setup. */
@@ -602,13 +712,22 @@ final class Onboarding
         // Use the executor's read classification, so new read tools qualify without a second allowlist.
         $reads = array_keys(array_filter(\WPAICG\Mcp\Registry::operations(), static function (array $operation): bool { return $operation['risk'] === 'read'; }));
         if ($mode === 'retry' || ($mode === 'start' && ($attempt['binding'] ?? '') !== $binding)) {
-            $started = time();
-            $baseline_params = array_merge([$grant_id], $reads, [$started]);
-            // Exclude even an older request from the same second, including an unfinished request.
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Fixed schema identifier is quoted above; the IN list contains only generated %s placeholders and prepared values. Local indexed journal snapshot.
-            $baseline = $wpdb->get_col($wpdb->prepare("SELECT operation_id FROM $table WHERE grant_id = %s AND tool IN (" . implode(', ', array_fill(0, count($reads), '%s')) . ") AND created_at >= %d LIMIT 101", $baseline_params));
-            if ($wpdb->last_error !== '' || count($baseline) > 100) { wp_send_json_error(['message' => __('The website read could not be checked. Try again.', 'gpt3-ai-content-generator')], 503); }
-            $attempt = ['id' => wp_generate_uuid4(), 'binding' => $binding, 'started' => $started, 'expires' => $started + 600, 'baseline' => $baseline, 'verified' => false];
+            $now = time();
+            // A new setup grant may already have served the copied prompt before the owner returns to WordPress.
+            // Only the current onboarding pairing can use earlier evidence. Existing connections and retries start fresh.
+            $setup = $mode === 'start' && !$attempt
+                ? get_transient(\WPAICG\Mcp\Store::setup_key($registration['instance_id'], get_current_user_id())) : false;
+            $fresh = in_array($grant_id, $setup['ids'] ?? [], true) && $grant['created_at'] >= $now - 600;
+            $started = $fresh ? $grant['created_at'] : $now;
+            $baseline = [];
+            if (!$fresh) {
+                $baseline_params = array_merge([$grant_id], $reads, [$started]);
+                // Exclude even an older request from the same second, including an unfinished request.
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Fixed schema identifier is quoted above; the IN list contains only generated %s placeholders and prepared values. Local indexed journal snapshot.
+                $baseline = $wpdb->get_col($wpdb->prepare("SELECT operation_id FROM $table WHERE grant_id = %s AND tool IN (" . implode(', ', array_fill(0, count($reads), '%s')) . ") AND created_at >= %d LIMIT 101", $baseline_params));
+                if ($wpdb->last_error !== '' || count($baseline) > 100) { wp_send_json_error(['message' => __('The website read could not be checked. Try again.', 'gpt3-ai-content-generator')], 503); }
+            }
+            $attempt = ['id' => wp_generate_uuid4(), 'binding' => $binding, 'started' => $started, 'expires' => $now + 600, 'baseline' => $baseline, 'verified' => false];
             self::save(['website_verification' => $attempt]);
             if ((self::state()['website_verification'] ?? []) !== $attempt) { wp_send_json_error(['message' => __('The verification could not be saved. Try again.', 'gpt3-ai-content-generator')], 503); }
         }
@@ -616,7 +735,8 @@ final class Onboarding
             wp_send_json_error(['message' => __('This verification changed. Start it again.', 'gpt3-ai-content-generator')], 409);
         }
         if (empty($attempt['verified'])) {
-            $read_params = array_merge([$grant_id, $config['account_id'] ?? '', $config['site_id'] ?? '', $registration['instance_id'], $grant['connection_id'], get_current_user_id()], $reads, [$attempt['started'], $attempt['expires']]);
+            // The deadline stops polling. A later request on the same active grant still proves it works.
+            $read_params = array_merge([$grant_id, $config['account_id'] ?? '', $config['site_id'] ?? '', $registration['instance_id'], $grant['connection_id'], get_current_user_id()], $reads, [$attempt['started'], time()]);
             // A successful read must belong to this account, site, instance, assistant and WordPress user.
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Fixed schema identifier is quoted above; the IN list contains only generated %s placeholders and prepared values. Fresh local evidence, no request/response content exposed.
             $rows = $wpdb->get_col($wpdb->prepare("SELECT operation_id FROM $table WHERE grant_id = %s AND account_id = %s AND site_id = %s AND instance_id = %s AND connection_id = %s AND acting_user = %d AND tool IN (" . implode(', ', array_fill(0, count($reads), '%s')) . ") AND state = 'succeeded' AND created_at >= %d AND updated_at <= %d ORDER BY created_at DESC LIMIT 101", $read_params));
@@ -631,29 +751,117 @@ final class Onboarding
     }
 
     /**
-     * Setup's automatic link check: one bridge status read for this administrator's own pending link, which marks it
+     * Setup's manual and automatic checks share one bridge status read for this administrator's pending link, marking it
      * connected once approved. No usage refresh, safety-level sync, Cloud or AI calls; a failed read waits for the next one.
      */
     private static function op_assistant_status(): void
     {
         $grant = \WPAICG\Mcp\Store::grant(self::post('grant_id'));
+        $failed = false;
         if ($grant && $grant['state'] === 'pending' && (int) $grant['wp_user_id'] === get_current_user_id() && \WPAICG\Mcp\Identity::active()
             && $grant['instance_id'] === (\WPAICG\Mcp\Identity::registration()['instance_id'] ?? '')) {
-            \WPAICG\Mcp\BridgeClient::status($grant['grant_id']);
+            try {
+                $failed = is_wp_error(\WPAICG\Mcp\BridgeClient::status($grant['grant_id']));
+            } catch (\RuntimeException $e) {
+                // A missing callback key prevents the status request from being signed.
+                $failed = true;
+            }
         }
-        wp_send_json_success(['assistants' => \WPAICG\Mcp\Settings::onboarding_connections()]);
+        wp_send_json_success(['assistants' => \WPAICG\Mcp\Settings::onboarding_connections(), 'checkFailed' => $failed]);
     }
 
     /** Save outcomes locally after successful actions; never store prompts or generated text here. */
-    private static function record_result(string $goal, bool $saved = false): void
+    private static function record_result(string $goal, bool $saved = false, array $reference = []): void
     {
         $state = self::state();
         $changes = ['results' => array_values(array_unique(array_merge($state['results'] ?? [], [$goal])))];
         if ($saved) { $changes['saved'] = array_values(array_unique(array_merge($state['saved'] ?? [], [$goal]))); }
+        if ($reference) {
+            $changes['previews'] = (array) ($state['previews'] ?? []);
+            $changes['previews'][$goal] = ['user' => get_current_user_id()] + $reference;
+        }
         self::save($changes);
     }
 
-    /** Try the default chatbot: the real one, inline, with the provider and model chosen during setup. */
+    /** Restore only this administrator's still-editable form and draft page. */
+    private static function previews(): array
+    {
+        $ref = self::state()['previews']['forms'] ?? [];
+        if (($ref['user'] ?? 0) !== get_current_user_id() || empty($ref['id']) || empty($ref['form'])) { return []; }
+        $post = get_post($ref['id']);
+        if (!$post || $post->post_type !== 'page' || $post->post_status !== 'draft' || !current_user_can('edit_post', $post->ID)
+            || get_post_type($ref['form']) !== 'aipkit_ai_form' || get_post_status($ref['form']) === 'trash'
+            || !current_user_can('edit_post', $ref['form']) || strpos($post->post_content, '[aipkit_ai_form id=' . (int) $ref['form'] . ']') === false) {
+            return [];
+        }
+        return ['forms' => self::form_preview($post->ID, $post->post_title)];
+    }
+
+    /** Describe only public text that made it into the chatbot's starter context. */
+    private static function chat_knowledge(array $basics): string
+    {
+        $sources = array_values($basics['sources'] ?? []);
+        if (!$sources) { return !empty($basics['has_tagline']) ? __('Uses <strong>your site’s tagline</strong>', 'gpt3-ai-content-generator') : ''; }
+        if ($sources[0] === 'post') {
+            $count = count($sources);
+            if (empty($basics['has_excerpt'])) {
+                /* translators: %d: number of blog post titles available without excerpts. */
+                return sprintf(_n('Uses <strong>%d blog post title</strong>', 'Uses <strong>%d blog post titles</strong>', $count, 'gpt3-ai-content-generator'), $count);
+            }
+            /* translators: %d: number of public blog posts used for the chatbot preview. */
+            return sprintf(_n('Uses information from <strong>%d blog post</strong>', 'Uses information from <strong>%d of your blog posts</strong>', $count, 'gpt3-ai-content-generator'), $count);
+        }
+        $labels = [
+            'home' => __('homepage', 'gpt3-ai-content-generator'),
+            'about' => __('About page', 'gpt3-ai-content-generator'),
+            'services' => __('Services page', 'gpt3-ai-content-generator'),
+            'faq' => __('FAQ page', 'gpt3-ai-content-generator'),
+        ];
+        if (in_array('page', $sources, true)) { return __('Uses <strong>public content from your site</strong>', 'gpt3-ai-content-generator'); }
+        if (isset($sources[1])) {
+            /* translators: 1 and 2: website pages used for the chatbot preview. */
+            return sprintf(__('Uses information from <strong>your %1$s and %2$s</strong>', 'gpt3-ai-content-generator'), $labels[$sources[0]], $labels[$sources[1]]);
+        }
+        /* translators: %s: website page used for the chatbot preview. */
+        return sprintf(__('Uses information from <strong>your %s</strong>', 'gpt3-ai-content-generator'), $labels[$sources[0]]);
+    }
+
+    /** Use the bot's current settings. The model publisher and the billing provider can differ. */
+    private static function chat_details(int $bot, array $basics): array
+    {
+        $provider = (string) get_post_meta($bot, '_aipkit_provider', true);
+        $model = (string) get_post_meta($bot, '_aipkit_model', true);
+        $details = ['site' => self::chat_knowledge($basics)];
+        $key = self::KEY_PROVIDERS[$provider] ?? '';
+        if ($model !== '' && $provider !== '') {
+            $name = AIPKit_Model_Registry::get_model_display_name($provider, $model);
+            $maker = in_array($provider, ['AIPufferCloud', 'OpenRouter'], true) && strpos($model, '/') !== false
+                ? AIPKit_Model_Catalog::classify_publisher_family($model, '')['label'] : $key;
+            if ($maker === 'OpenAI' && strcasecmp($name, $model) === 0) {
+                $name = preg_replace('~^(?:openai/)?gpt-~i', 'GPT-', $name);
+                $name = preg_replace_callback('/-(mini|nano|pro|sol|luna|terra|astra)(?=$|-\d{4}-\d{2}-\d{2}$)/i', static function ($match) {
+                    $variant = strtolower($match[1]);
+                    return ' ' . (in_array($variant, ['mini', 'nano', 'pro'], true) ? $variant : ucfirst($variant));
+                }, $name);
+            }
+            if ($maker && $maker !== 'OpenRouter' && stripos($name, $maker) === false) {
+                /* translators: 1: model publisher, 2: model name. */
+                $name = sprintf(__('%1$s’s %2$s', 'gpt3-ai-content-generator'), $maker, $name);
+            }
+            /* translators: %s: the chatbot's current AI model. */
+            $details['model'] = sprintf(__('Powered by <strong>%s</strong>', 'gpt3-ai-content-generator'), esc_html($name));
+        }
+        if ($provider === 'AIPufferCloud') {
+            $details['billing'] = __('Uses <strong>AI Puffer credits</strong> for replies', 'gpt3-ai-content-generator');
+            $details['key'] = __('No API key needed', 'gpt3-ai-content-generator');
+        } elseif ($key) {
+            /* translators: %1$s: API key provider, also responsible for billing. */
+            $details['billing'] = sprintf(__('Uses <strong>your %1$s API key</strong>. %1$s bills you directly for usage, including tests.', 'gpt3-ai-content-generator'), $key);
+        }
+        return array_map(static fn($line) => wp_kses($line, ['strong' => []]), $details);
+    }
+
+    /** Try the default chatbot as the widget that will appear on the site. */
     private static function op_chat_widget(): void
     {
         $bot = self::default_bot_id();
@@ -665,136 +873,111 @@ final class Onboarding
             if (!metadata_exists('post', $bot, '_aipkit_site_basics_pages')
                 && (int) get_post_time('U', true, $bot) >= (int) ($state['created'] ?? PHP_INT_MAX) - 60
                 && get_post_meta($bot, '_aipkit_instructions', true) === \WPAICG\Chat\Storage\BotSettingsManager::DEFAULT_INSTRUCTIONS) {
-                $pages = [(int) get_option('page_on_front')];
-                $about = get_page_by_path('about') ?: get_page_by_path('about-us');
-                if ($about) { $pages[] = $about->ID; }
-                add_post_meta($bot, '_aipkit_site_basics_pages', array_values(array_filter($pages)), true);
+                $basics = \WPAICG\Chat\Core\AIPKit_Content_Aware::discover_website_basics();
+                $ids = array_keys($basics['sources']);
+                $selection = in_array('post', $basics['sources'], true) ? ['posts' => $ids] : $ids;
+                if (!add_post_meta($bot, '_aipkit_site_basics_pages', $selection, true)) { $basics = []; }
             }
-            if (metadata_exists('post', $bot, '_aipkit_site_basics_pages')) {
+            if (!$basics && metadata_exists('post', $bot, '_aipkit_site_basics_pages')) {
                 $basics = \WPAICG\Chat\Core\AIPKit_Content_Aware::website_basics((array) get_post_meta($bot, '_aipkit_site_basics_pages', true));
             }
         }
-        $html = (new \WPAICG\Chat\Frontend\Shortcode())->render_inline($bot);
-        if (!is_string($html) || strpos($html, 'aipkit_chat_container') === false) {
+        $html = (new \WPAICG\Chat\Frontend\Shortcode())->render_setup_widget($bot);
+        if (!is_string($html) || strpos($html, 'aipkit_popup_wrapper') === false) {
             wp_send_json_error(['message' => __('Your chatbot could not be shown. Open it in Chatbots instead.', 'gpt3-ai-content-generator')], 500);
         }
-        wp_send_json_success(['html' => $html, 'basics' => !empty($basics['context']), 'questions' => $basics['questions'] ?? []]);
+        require_once __DIR__ . '/onboarding-welcome.php';
+        wp_send_json_success(['html' => $html, 'details' => self::chat_details($bot, $basics), 'publication' => self::publication($bot),
+            'welcome' => OnboardingWelcome::preview($bot, $state, $basics)]);
     }
 
-    private static function op_publish_bot(): void
+    /** Only expose Undo to the administrator who enabled this widget during setup. */
+    private static function publication(int $bot): array
+    {
+        $enabled = self::live_popup($bot);
+        $other = $enabled ? 0 : (int) (new SiteWideBotManager())->get_site_wide_bot_id(true);
+        $undo = self::state()['bot_undo'] ?? [];
+        return [
+            'bot' => $bot, 'enabled' => $enabled, 'replace' => $other,
+            'name' => $other ? get_post_field('post_title', $other, 'raw') : '',
+            'undo' => $enabled && ($undo['bot'] ?? 0) === $bot && ($undo['user'] ?? 0) === get_current_user_id() ? $undo['id'] : '',
+        ];
+    }
+
+    /** Apply only placement settings. Reverse partial changes if a write is rejected. */
+    private static function set_placement(int $bot, array $settings, int $other, bool $undo): bool
+    {
+        $changes = [];
+        foreach ($settings as $key => $value) { $changes[] = [$bot, '_aipkit_' . $key, $value]; }
+        if ($other) { $changes[] = [$other, '_aipkit_site_wide_enabled', $undo ? '1' : '0']; }
+        $written = [];
+        foreach ($changes as [$id, $key, $value]) {
+            $before = get_post_meta($id, $key, true);
+            if ($before === $value) { continue; }
+            if (!update_post_meta($id, $key, $value, $before) || get_post_meta($id, $key, true) !== $value) {
+                foreach (array_reverse($written) as [$saved_id, $field, $old, $new]) {
+                    update_post_meta($saved_id, $field, $old, $new);
+                }
+                (new SiteWideBotManager())->clear_site_wide_cache();
+                return false;
+            }
+            $written[] = [$id, $key, $before, $value];
+        }
+        (new SiteWideBotManager())->clear_site_wide_cache();
+        return true;
+    }
+
+    private static function op_bot_action(string $op): void
     {
         $bot = self::default_bot_id();
-        if (!$bot) { wp_send_json_error(['message' => __('The chatbot could not be found.', 'gpt3-ai-content-generator')], 400); }
-        if (class_exists('\\WPAICG\\Chat\\Storage\\SiteWideBotManager')) { (new \WPAICG\Chat\Storage\SiteWideBotManager())->ensure_site_wide_uniqueness($bot, true); }
-        update_post_meta($bot, '_aipkit_popup_enabled', '1');
-        update_post_meta($bot, '_aipkit_site_wide_enabled', '1');
-        if (class_exists('\\WPAICG\\Chat\\Storage\\SiteWideBotManager')) { (new \WPAICG\Chat\Storage\SiteWideBotManager())->clear_site_wide_cache(); }
-        self::record_result('chatbot', true);
-        wp_send_json_success(['url' => home_url('/')]);
-    }
-
-    /** First article: generated with the chosen provider and saved as a draft post. */
-    private static function op_draft(): void
-    {
-        if (!current_user_can('edit_posts')) { wp_send_json_error(['message' => __('You do not have permission to create posts.', 'gpt3-ai-content-generator')], 403); }
-        $chosen = self::chosen();
-        $topic = mb_substr(self::post('topic'), 0, 200);
-        if (!$chosen || $topic === '') { wp_send_json_error(['message' => __('Connect AI first, then enter a topic.', 'gpt3-ai-content-generator')], 400); }
-        if (function_exists('set_time_limit')) { @set_time_limit(300); } // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, Squiz.PHP.DiscouragedFunctions.Discouraged -- Bounded explicit action; disabled on some hosts. Provider requests retain their own timeouts.
-        $instructions = __('You are an expert blog writer. Write in clear, friendly English. Output only the article body as HTML using <h2>, <h3>, <p> and <ul> tags. Do not include the title, <html>, <body> or markdown.', 'gpt3-ai-content-generator');
-        /* translators: %s: article topic. */
-        $prompt = sprintf(__('Write a helpful blog article of about 1,000 words titled "%s".', 'gpt3-ai-content-generator'), $topic);
-        $result = (new AIPKit_AI_Caller(false, 'content_writer'))->make_standard_call($chosen[0], $chosen[1], [['role' => 'user', 'content' => $prompt]], ['max_completion_tokens' => 6000], $instructions);
-        if (is_wp_error($result)) { wp_send_json_error(['message' => $result->get_error_message()], 400); }
-        $html = wp_kses_post(preg_replace('/^```(?:html)?\s*|\s*```$/', '', trim((string) ($result['content'] ?? ''))));
-        if ($html === '') { wp_send_json_error(['message' => __('The draft came back empty. Please try again.', 'gpt3-ai-content-generator')], 400); }
-        $post = wp_insert_post(['post_title' => $topic, 'post_content' => $html, 'post_status' => 'draft', 'post_type' => 'post'], true);
-        if (is_wp_error($post)) { wp_send_json_error(['message' => $post->get_error_message()], 400); }
-        self::record_result('write', true);
-        $first = wp_strip_all_tags(preg_replace('/<h[1-6][^>]*>.*?<\/h[1-6]>/is', '', $html));
-        wp_send_json_success([
-            'title' => html_entity_decode($topic, ENT_QUOTES, 'UTF-8'),
-            'excerpt' => html_entity_decode(wp_trim_words($first, 60, '…'), ENT_QUOTES, 'UTF-8'),
-            'words' => str_word_count(wp_strip_all_tags($html)),
-            'editUrl' => get_edit_post_link($post, 'raw'),
-        ]);
-    }
-
-    /** Recent products, so the first description can be written for something real. */
-    public static function products(int $limit = 20): array
-    {
-        if (!class_exists('WooCommerce')) { return []; }
-        $products = get_posts(['post_type' => 'product', 'post_status' => ['publish', 'draft', 'pending', 'private'], 'numberposts' => $limit, 'orderby' => 'date', 'order' => 'DESC']);
-        return array_values(array_map(static fn($product) => [
-            'id' => $product->ID,
-            'name' => $product->post_title !== '' ? $product->post_title : __('(untitled product)', 'gpt3-ai-content-generator'),
-            'hasDescription' => trim(wp_strip_all_tags($product->post_content)) !== '',
-        ], array_filter($products, static fn($product) => current_user_can('edit_post', $product->ID))));
-    }
-
-    /** Writes a product description. Nothing is saved to the product until the user asks for it. */
-    private static function op_product(): void
-    {
-        $chosen = self::chosen();
-        if (!$chosen) { wp_send_json_error(['message' => __('Connect AI first.', 'gpt3-ai-content-generator')], 400); }
-        $id = (int) self::post('product_id');
-        $product = $id ? get_post($id) : null;
-        if ($id && (!$product || $product->post_type !== 'product')) {
-            wp_send_json_error(['message' => __('That product could not be found.', 'gpt3-ai-content-generator')], 400);
+        $state = self::state();
+        $stale = ['message' => __('Your chatbot settings changed. Reload this page to review them.', 'gpt3-ai-content-generator')];
+        if (!$bot || (int) self::post('bot') !== $bot || !self::resume() || !in_array('chatbot', $state['goals'], true)) {
+            wp_send_json_error($stale, 409);
         }
-        if ($id && !current_user_can('edit_post', $id)) { wp_send_json_error(['message' => __('You do not have permission to edit this product.', 'gpt3-ai-content-generator')], 403); }
-        $name = $product ? $product->post_title : mb_substr(self::post('name'), 0, 200);
-        $details = mb_substr(self::post('details'), 0, 500);
-        if ($name === '' && $details === '') { wp_send_json_error(['message' => __('Choose a product, or describe one.', 'gpt3-ai-content-generator')], 400); }
-        $instructions = __('You write product descriptions for online shops. Be concrete and benefit-led, never invent specifications, prices or awards. Reply with JSON only: {"short":"one sentence","description":"<p>…</p>"}. The description is 120-180 words of HTML using <p> and at most one <ul>.', 'gpt3-ai-content-generator');
-        /* translators: 1: product name. 2: extra details the user typed, or the product's current description. */
-        $prompt = trim(sprintf(__('Product: %1$s%2$s', 'gpt3-ai-content-generator'), $name !== '' ? $name : __('(unnamed)', 'gpt3-ai-content-generator'), $details !== '' ? "\n" . __('Details: ', 'gpt3-ai-content-generator') . $details : ''));
-        $result = (new AIPKit_AI_Caller(false, 'content_writer'))->make_standard_call($chosen[0], $chosen[1], [['role' => 'user', 'content' => $prompt]], ['max_completion_tokens' => 2000], $instructions);
-        if (is_wp_error($result)) { wp_send_json_error(['message' => $result->get_error_message()], 400); }
-        $raw = trim((string) ($result['content'] ?? ''));
-        $json = json_decode((string) preg_replace('/^```(?:json)?\s*|\s*```$/', '', $raw), true);
-        $description = wp_kses_post((string) ($json['description'] ?? $raw));
-        $short = sanitize_text_field((string) ($json['short'] ?? ''));
-        if (trim(wp_strip_all_tags($description)) === '') { wp_send_json_error(['message' => __('The description came back empty. Please try again.', 'gpt3-ai-content-generator')], 400); }
-        $result_id = wp_generate_uuid4();
-        if ($id) {
-            set_transient('aipkit_setup_product_' . get_current_user_id() . '_' . $result_id, ['id' => $id, 'short' => $short, 'description' => $description], HOUR_IN_SECONDS);
+        $current = self::publication($bot);
+        $undo = $op === 'undo_bot';
+        if ($undo) {
+            $previous = $state['bot_undo'] ?? [];
+            if (!$current['undo'] || self::post('undo') !== $current['undo']
+                || get_post_meta($bot, '_aipkit_deploy_mode', true) !== 'popup') {
+                wp_send_json_error($stale, 409);
+            }
+            $other = $previous['replace'];
+            if ($other && (get_post_type($other) !== 'aipkit_chatbot' || get_post_status($other) !== 'publish'
+                || get_post_meta($other, '_aipkit_popup_enabled', true) !== '1'
+                || get_post_meta($other, '_aipkit_site_wide_enabled', true) !== '0')) {
+                wp_send_json_error($stale, 409);
+            }
+            $settings = $previous['settings'];
+        } else {
+            $other = $current['replace'];
+            $chosen = self::chosen();
+            if ($current['enabled'] || ($state['power'] ?? '') === 'later' || !$chosen || self::post('model') !== implode(':', $chosen)
+                || get_post_meta($bot, '_aipkit_provider', true) !== $state['provider']
+                || get_post_meta($bot, '_aipkit_model', true) !== $state['model']
+                || ($op === 'publish_bot' && self::post('replace') !== (string) $other)) {
+                wp_send_json_error($stale, 409);
+            }
+            if (self::post('welcome') !== '') {
+                require_once __DIR__ . '/onboarding-welcome.php';
+                if (!OnboardingWelcome::save($bot, $state, self::post('welcome'))) { wp_send_json_error($stale, 409); }
+            }
+            if ($op === 'defer_bot') { wp_send_json_success(); }
+            $settings = ['popup_enabled' => '1', 'deploy_mode' => 'popup', 'site_wide_enabled' => '1'];
+            $previous = ['user' => get_current_user_id(), 'id' => wp_generate_uuid4(), 'bot' => $bot, 'replace' => $other];
+            foreach (array_keys($settings) as $key) { $previous['settings'][$key] = get_post_meta($bot, '_aipkit_' . $key, true); }
         }
-        self::record_result('products');
-        wp_send_json_success([
-            'result_id' => $result_id,
-            'product_id' => $id,
-            'name' => $name,
-            'short' => $short,
-            'description' => $description,
-            'text' => trim(($short !== '' ? $short . "\n\n" : '') . wp_strip_all_tags(str_replace(['</p>', '</li>'], ["\n\n", "\n"], $description))),
-            'replaces' => $product ? trim(wp_strip_all_tags($product->post_content)) !== '' : false,
-        ]);
-    }
-
-    /** Saves the description that was just generated onto the product the user picked. */
-    private static function op_save_product(): void
-    {
-        $result_id = self::post('result_id');
-        $key = 'aipkit_setup_product_' . get_current_user_id() . '_' . $result_id;
-        $saved = wp_is_uuid($result_id) ? get_transient($key) : false;
-        $id = (int) ($saved['id'] ?? 0);
-        $product = $id ? get_post($id) : null;
-        if (!is_array($saved) || !$product || $product->post_type !== 'product' || $id !== (int) self::post('product_id')) {
-            wp_send_json_error(['message' => __('This description is no longer available. Generate it again before saving.', 'gpt3-ai-content-generator')], 400);
+        if (!self::set_placement($bot, $settings, $other, $undo)) {
+            wp_send_json_error(['message' => __('Couldn’t update the chat bubble. Please try again.', 'gpt3-ai-content-generator'),
+                'welcomeSaved' => !$undo && self::post('welcome') !== ''], 409);
         }
-        if (!current_user_can('edit_post', $id)) { wp_send_json_error(['message' => __('You do not have permission to edit this product.', 'gpt3-ai-content-generator')], 403); }
-        $update = ['ID' => $id, 'post_content' => $saved['description']];
-        if (($saved['short'] ?? '') !== '' && trim(wp_strip_all_tags($product->post_excerpt)) === '') { $update['post_excerpt'] = $saved['short']; }
-        $result = wp_update_post($update, true);
-        if (is_wp_error($result)) { wp_send_json_error(['message' => $result->get_error_message()], 400); }
-        delete_transient($key);
-        self::record_result('products', true);
-        wp_send_json_success([
-            /* translators: %s: product name. */
-            'message' => sprintf(__('Saved to “%s”.', 'gpt3-ai-content-generator'), get_the_title($id)),
-            'editUrl' => get_edit_post_link($id, 'raw'),
-        ]);
+        if ($undo) {
+            self::save(['saved' => array_values(array_diff($state['saved'] ?? [], ['chatbot'])), 'bot_undo' => null]);
+        } else {
+            self::save(['bot_undo' => $previous, 'saved' => array_values(array_unique(array_merge($state['saved'] ?? [], ['chatbot'])))]);
+        }
+        wp_send_json_success(self::publication($bot));
     }
 
     /** Ready-made AI Forms: [title, prompt template, fields]. Field IDs are the prompt's {placeholders}. */
@@ -828,18 +1011,19 @@ final class Onboarding
         ];
     }
 
-    /** Creates a starter AI form or automation with the provider chosen during setup. */
+    /** Creates a starter AI form with the provider chosen during setup. */
     private static function op_template(): void
     {
         $chosen = self::chosen();
         if (!$chosen) { wp_send_json_error(['message' => __('Connect AI first.', 'gpt3-ai-content-generator')], 400); }
         $template = sanitize_key(self::post('template'));
+        if ((self::state()['previews']['forms']['template'] ?? null) === $template) {
+            $existing = self::previews();
+            if (isset($existing['forms'])) { wp_send_json_success($existing['forms']); }
+        }
         $result = isset(self::form_templates()[$template]) ? self::create_form($template, $chosen)
-            : ($template === 'auto_blog' ? self::create_blog_task($chosen)
-            : new \WP_Error('unknown_template', __('Unknown template.', 'gpt3-ai-content-generator')));
+            : new \WP_Error('unknown_template', __('Unknown template.', 'gpt3-ai-content-generator'));
         if (is_wp_error($result)) { wp_send_json_error(['message' => $result->get_error_message()], 400); }
-        self::save(['template' => $template]);
-        self::record_result($template === 'auto_blog' ? 'auto' : 'forms', true);
         wp_send_json_success($result);
     }
 
@@ -877,9 +1061,16 @@ final class Onboarding
             return new \WP_Error('preview_page_failed', __('The form was saved, but its preview page could not be created. Try again to create the page.', 'gpt3-ai-content-generator'));
         }
         delete_transient($retry_key);
+        self::record_result('forms', true, ['id' => (int) $page, 'form' => (int) $form, 'template' => $template]);
+        return self::form_preview($page, $blueprint['title']);
+    }
+
+    private static function form_preview(int $page, string $title): array
+    {
         return [
+            'title' => $title,
             /* translators: %s: form name. */
-            'message' => sprintf(__('“%s” is ready. We put it on a draft page so you can try it.', 'gpt3-ai-content-generator'), $blueprint['title']),
+            'message' => sprintf(__('“%s” is ready. We put it on a draft page so you can try it.', 'gpt3-ai-content-generator'), $title),
             'primary' => get_preview_post_link($page),
             'primaryLabel' => __('Try the form', 'gpt3-ai-content-generator'),
             'secondary' => admin_url('admin.php?page=wpaicg&aipkit_module=ai-forms'),
@@ -887,105 +1078,39 @@ final class Onboarding
         ];
     }
 
-    /** Saves a task through the same builders and scheduler the Automations screen uses. */
-    private static function save_task(string $name, string $type, array $fields)
-    {
-        if (!function_exists('\\WPAICG\\AutoGPT\\Ajax\\Actions\\SaveTask\\save_task_to_database_logic')) {
-            return new \WP_Error('automations_unavailable', __('Automations is not available. Turn it on in Settings.', 'gpt3-ai-content-generator'));
-        }
-        $fields['task_type'] = $type;
-        $fields['task_status'] = 'active';
-        $config = \WPAICG\AutoGPT\Ajax\Actions\SaveTask\build_task_config_writing_logic($fields);
-        if (is_wp_error($config)) { return $config; }
-        $config['task_type'] = $type;
-        $task = \WPAICG\AutoGPT\Ajax\Actions\SaveTask\save_task_to_database_logic($name, $type, $config, 'active', 0);
-        if (is_wp_error($task)) { return $task; }
-        \WPAICG\AutoGPT\Ajax\Actions\SaveTask\finalize_task_save_logic((int) $task, $config, 'active', true);
-        return (int) $task;
-    }
-
-    /**
-     * Writes a post for each topic. Default: drafts to review. With "publish", posts go live one a week,
-     * starting tomorrow at 9:00 site time (the Content Writer's smart schedule).
-     */
-    private static function create_blog_task(array $chosen)
-    {
-        $topics = isset($_POST['topics']) && is_string($_POST['topics']) ? sanitize_textarea_field(wp_unslash($_POST['topics'])) : '';
-        $topics = implode("\n", array_slice(array_values(array_filter(array_map('trim', preg_split('/\r?\n/', $topics)))), 0, 20));
-        if ($topics === '') { return new \WP_Error('missing_topics', __('Add at least one topic.', 'gpt3-ai-content-generator')); }
-        $publish = self::post('publish') === 'yes';
-        $base = function_exists('\\WPAICG\\ContentWriter\\TemplateManagerMethods\\get_cw_base_template_config')
-            ? \WPAICG\ContentWriter\TemplateManagerMethods\get_cw_base_template_config(get_current_user_id()) : [];
-        $start = (new \DateTimeImmutable('tomorrow 09:00', wp_timezone()))->format('Y-m-d H:i');
-        $task = self::save_task(__('Blog posts from my topics', 'gpt3-ai-content-generator'), 'content_writing_bulk', array_merge($base, [
-            'ai_provider' => $chosen[0],
-            'ai_model' => $chosen[1],
-            'content_title_bulk' => $topics,
-            'post_status' => $publish ? 'publish' : 'draft',
-            'schedule_mode' => $publish ? 'smart' : 'immediate',
-            'smart_schedule_start_datetime' => $publish ? $start : '',
-            'smart_schedule_interval_value' => '7',
-            'smart_schedule_interval_unit' => 'days',
-            'task_frequency' => 'one-time',
-        ]));
-        if (is_wp_error($task)) { return $task; }
-        $count = count(explode("\n", $topics));
-        return [
-            'message' => $publish
-                /* translators: %d: number of topics. */
-                ? sprintf(_n('Writing %d post now. It will be published tomorrow at 9:00.', 'Writing %d posts now. The first is published tomorrow at 9:00, then one a week.', $count, 'gpt3-ai-content-generator'), $count)
-                /* translators: %d: number of topics. */
-                : sprintf(_n('Writing %d post now. It will be saved as a draft for you to review.', 'Writing %d posts now. They will be saved as drafts for you to review.', $count, 'gpt3-ai-content-generator'), $count),
-            'primary' => admin_url('admin.php?page=wpaicg&aipkit_module=autogpt'),
-            'primaryLabel' => __('Watch progress', 'gpt3-ai-content-generator'),
-            'secondary' => admin_url('edit.php?post_status=' . ($publish ? 'future' : 'draft')),
-            'secondaryLabel' => $publish ? __('Scheduled posts', 'gpt3-ai-content-generator') : __('Drafts', 'gpt3-ai-content-generator'),
-        ];
-    }
-
-    /**
-     * The opt-in that replaced Freemius's activation screen, for sites not using Cloud: registers the site
-     * for update emails with the current admin's name and email. Usage tracking stays off, as with Cloud.
-     */
     private static function op_updates(): void
     {
-        if (!function_exists('wpaicg_gacg_fs')) { wp_send_json_error(['message' => __('Updates sign-up is not available.', 'gpt3-ai-content-generator')], 400); }
-        $fs = wpaicg_gacg_fs();
-        if (!$fs->is_registered()) {
-            try {
-                \WPAICG\Cloud\Connection::disable_optional_registration_tracking();
-                $fs->opt_in(false, false, false, false, false, false, true, true, [], false);
-            }
-            catch (\Throwable $error) { wp_send_json_error(['message' => __('Signing up for updates failed. You can do it later from the AI Puffer menu.', 'gpt3-ai-content-generator')], 400); }
+        $status = self::post('marketing') === 'yes' ? Connection::register_for_updates() : 'unavailable';
+        if (!in_array($status, ['confirmed', 'pending'], true)) {
+            wp_send_json_error(['message' => __('We couldn’t confirm your email signup. Try again or uncheck the email option to continue.', 'gpt3-ai-content-generator')], 400);
         }
-        self::save(['updates' => true]);
-        wp_send_json_success(['registered' => (bool) $fs->is_registered(), 'confirm_email' => !$fs->is_registered() && (bool) $fs->is_pending_activation()]);
+        wp_send_json_success(['status' => $status]);
     }
 
-    /** Finish in the selected tool, or skip with all tools available on the dashboard. */
-    private static function op_finish(string $status): void
+    private static function finish_action(array $state): string
+    {
+        return 'aipkit_finish_' . ($state['run'] ?? '');
+    }
+
+    /** Both the dashboard POST and the assistant's background save finish the same selection once. */
+    private static function complete()
     {
         $state = self::state();
-        if ($status === 'skipped') {
-            if (class_exists('\\WPAICG\\aipkit_dashboard')) {
-                $opts = get_option('aipkit_options');
-                $opts = is_array($opts) ? $opts : [];
-                $opts['module_settings'] = array_fill_keys(array_keys(\WPAICG\aipkit_dashboard::$default_module_settings), true);
-                update_option('aipkit_options', $opts, 'no');
-            }
-            self::save(['status' => $status, 'finished' => time(), 'goals' => []]);
-            wp_send_json_success(['url' => admin_url('admin.php?page=wpaicg')]);
+        if (!wp_verify_nonce(self::post('aipkit_finish'), self::finish_action($state))
+            || empty($state['goals']) || !in_array($state['status'] ?? '', ['pending', 'done'], true)) {
+            return new \WP_Error('setup_changed', __('Setup changed or your session expired. Reload this page and try again.', 'gpt3-ai-content-generator'));
         }
-        self::save(['status' => $status, 'finished' => time()]);
-        $goals = $state['goals'] ?? [];
-        $other_goals = array_values(array_diff($goals, ['website']));
-        $first = $other_goals[0] ?? ($goals[0] ?? '');
-        if ($goals === ['website']) {
-            $connected = array_filter(\WPAICG\Mcp\Settings::onboarding_connections(), static fn (array $item): bool => $item['state'] === 'active');
-            wp_send_json_success(['url' => admin_url($connected ? 'admin.php?page=wpaicg&aipkit_module=stats&aipkit_stats_tab=website' : 'admin.php?page=wpaicg')]);
+        if ($state['status'] === 'done') { return false; }
+        // Keep the validated form reference for Back. Never restore publication undo after finishing.
+        $state['status'] = 'done';
+        $state['finished'] = time();
+        $state['bot_undo'] = null;
+        if (!update_option(self::OPTION, $state, false)) {
+            if ((self::state()['status'] ?? '') === 'done') { return false; }
+            return new \WP_Error('setup_save_failed', __('Couldn’t save setup. Try again.', 'gpt3-ai-content-generator'));
         }
-        $module = self::GOALS[$first]['module'] ?? '';
-        wp_send_json_success(['url' => $module ? admin_url('admin.php?page=wpaicg&aipkit_module=' . $module) : admin_url('admin.php?page=wpaicg')]);
+        delete_option(self::WELCOME);
+        return true;
     }
     // phpcs:enable WordPress.Security.NonceVerification.Missing
 }

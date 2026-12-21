@@ -1183,6 +1183,32 @@ final class GoogleInteractionsErrorParser
         ];
     }
 
+    /** Explain a rejected stream without exposing provider diagnostics or scheduling a second request. */
+    public static function recovery_message(int $status, string $message, array $details): string
+    {
+        if ($status === 503) {
+            return __('Gemini is busy. Try again in a moment.', 'gpt3-ai-content-generator');
+        }
+        if ($status !== 429) { return ''; }
+
+        $delay = '';
+        foreach ($details as $detail) {
+            if (is_array($detail) && is_string($detail['retryDelay'] ?? null)) {
+                $delay = $detail['retryDelay'];
+                break;
+            }
+        }
+        if (!preg_match('/^(\d{1,5}(?:\.\d+)?)s$/D', $delay, $match)) {
+            preg_match('/\bretry in (\d{1,5}(?:\.\d+)?)\s*s(?:econds?)?\b/i', $message, $match);
+        }
+        $seconds = (int) ceil((float) ($match[1] ?? 0));
+        if ($seconds > 0 && $seconds <= 3600) {
+            /* translators: %d: minimum wait in seconds reported by Google. */
+            return sprintf(_n('Gemini reached its request limit. Try again in %d second.', 'Gemini reached its request limit. Try again in %d seconds.', $seconds, 'gpt3-ai-content-generator'), $seconds);
+        }
+        return __('Gemini reached its usage limit. Try again later.', 'gpt3-ai-content-generator');
+    }
+
     /**
      * Create the stable WP_Error contract used by all Interactions consumers.
      *

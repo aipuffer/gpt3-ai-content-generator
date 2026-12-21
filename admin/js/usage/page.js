@@ -2158,18 +2158,14 @@ import { createWebsiteActivity } from './website-activity.js';
         };
 
         const requestCloudCredits = (request) => {
-            if (request.source !== 'cloud' || request.chargedUnits === null || request.chargedUnits === undefined) return '';
+            if (request.source !== 'cloud' || request.chargedUnits == null) return null;
             const units = Number(request.chargedUnits);
-            if (!Number.isFinite(units) || units < 0) return '';
-            if (units > 0 && units < 100) return '<0.1';
-            return (Math.floor(units / 100) / 10).toLocaleString(undefined, { maximumFractionDigits: 1 });
-        };
-
-        const requestExactCredits = (request) => {
-            if (request.source !== 'cloud' || request.chargedUnits === null || request.chargedUnits === undefined) return '';
-            const units = Number(request.chargedUnits);
-            if (!Number.isFinite(units) || units < 0) return '';
-            return `${__('Exact credits used:', 'gpt3-ai-content-generator')} ${units / 1000}`;
+            if (!Number.isFinite(units) || units < 0) return null;
+            const credits = units / 1000;
+            return {
+                display: credits > 0 && credits < 1 ? '<' + formatNumber(1) : formatNumber(Math.round(credits)),
+                exact: `${__('Exact credits used:', 'gpt3-ai-content-generator')} ${formatNumber(credits)}`,
+            };
         };
 
         const syncRequestSelection = () => {
@@ -2208,13 +2204,12 @@ import { createWebsiteActivity } from './website-activity.js';
                         const model = String(request.modelLabel || request.model || '');
                         const time = Date.parse(String(request.createdAt || ''));
                         const cloudCredits = requestCloudCredits(request);
-                        const exactCredits = requestExactCredits(request);
                         return `<tr>
                             <td class="aipkit_stats_log_select_cell"><input type="checkbox" class="aipkit_stats_log_checkbox" data-request-id="${Number(request.id)}" aria-label="${escapeHtml(__('Select request', 'gpt3-ai-content-generator'))}" /></td>
                             <td>${Number.isFinite(time) ? timeHtml(time / 1000) : '—'}</td>
                             <td>${escapeHtml(requestFeature(request))}</td>
                             <td><div class="aipkit_stats_ledger_context_title">${escapeHtml(model || provider)}</div>${model ? `<div class="aipkit_stats_ledger_meta">${escapeHtml(provider)}</div>` : ''}</td>
-                            <td><div>${escapeHtml(requestUsage(request))}</div>${cloudCredits !== '' ? `<div class="aipkit_stats_ledger_meta" title="${escapeHtml(exactCredits)}">${escapeHtml(__('Credits used:', 'gpt3-ai-content-generator'))} ${escapeHtml(cloudCredits)}</div>` : ''}</td>
+                            <td><div>${escapeHtml(requestUsage(request))}</div>${cloudCredits ? `<div class="aipkit_stats_ledger_meta" title="${escapeHtml(cloudCredits.exact)}">${escapeHtml(__('Credits used:', 'gpt3-ai-content-generator'))} ${escapeHtml(cloudCredits.display)}</div>` : ''}</td>
                         </tr>`;
                     }).join('');
                 }

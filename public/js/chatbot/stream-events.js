@@ -469,11 +469,13 @@
 
         let specificErrorMsg = null;
         let quotaNotice = null;
+        let restoreDraft = false;
         if (event.data) { // Note: EventSource error events don't always have 'data' in the same way 'message' events do.
             try {
                 const errorData = JSON.parse(event.data);
                 if (errorData.error) {
                     specificErrorMsg = errorData.error;
+                    restoreDraft = errorData.restore_draft === true && !stateRef.dataReceived;
                 }
                 if (errorData.quota_notice) {
                     quotaNotice = errorData.quota_notice;
@@ -506,6 +508,8 @@
                     notice: quotaNotice,
                     message: specificErrorMsg || quotaNotice.message || ''
                 }, false, true);
+            } else if (restoreDraft) {
+                onErrorCallback(specificErrorMsg, false, true, true);
             } else {
                 onErrorCallback(finalErrorMsg, false, true); // isNetworkError = false (as it's an EventSource error event), forceScroll = true
             }

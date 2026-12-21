@@ -34,7 +34,7 @@ final class DirectoryConnect
         $response = wp_remote_get(Store::bridge_url() . '/directory/request?request=' . rawurlencode($id), ['timeout' => 10, 'redirection' => 0, 'sslverify' => true, 'limit_response_size' => 8192, 'headers' => ['Accept' => 'application/json']]);
         if (is_wp_error($response)) { return new \WP_Error('request_unavailable', __('The connection request could not be checked. Reload this page to try again.', 'gpt3-ai-content-generator')); }
         $data = json_decode(wp_remote_retrieve_body($response), true);
-        if (wp_remote_retrieve_response_code($response) !== 200 || !is_array($data) || ($data['request'] ?? '') !== $id || !in_array($data['client'] ?? '', ['claude', 'chatgpt'], true)
+        if (wp_remote_retrieve_response_code($response) !== 200 || !is_array($data) || ($data['request'] ?? '') !== $id || !is_string($data['client'] ?? null) || !isset(Registry::DIRECTORY_CLIENTS[$data['client']])
             || !is_int($data['expires_at'] ?? null) || $data['expires_at'] <= time() || $data['expires_at'] > time() + 1810) {
             return new \WP_Error('invalid_request', __('This request expired or was already used. Start connecting again from your assistant.', 'gpt3-ai-content-generator'));
         }
@@ -118,7 +118,7 @@ final class DirectoryConnect
         if (!empty($pending['submitted'])) { return; }
         ?><div class="notice notice-info"><p><a href="<?php echo esc_url(self::url($pending['id'])); ?>"><?php echo esc_html(sprintf(/* translators: %s: assistant name. */ __('Continue connecting your website to %s', 'gpt3-ai-content-generator'), self::client_name($pending['client'] ?? 'claude'))); ?></a></p></div><?php
     }
-    private static function client_name(string $client): string { return $client === 'chatgpt' ? 'ChatGPT' : 'Claude'; }
+    private static function client_name(string $client): string { return Registry::DIRECTORY_CLIENTS[$client] ?? __('your assistant', 'gpt3-ai-content-generator'); }
     public static function render(): void
     {
         if (!Connection::allowed()) { return; }
