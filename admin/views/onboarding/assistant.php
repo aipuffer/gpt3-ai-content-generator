@@ -25,10 +25,6 @@ $aipkit_help = static function (string $href): void {
                     /* translators: %s: Connect button. */
                     $say(__('In Claude, select %s and continue to sign in.', 'gpt3-ai-content-generator'), __('Connect', 'gpt3-ai-content-generator'));
                 ?></p>
-                <p data-client-guide="gemini" inert><?php
-                    /* translators: 1: Next button, 2: Connect button. */
-                    $say(__('In Gemini, select %1$s, review the sharing notice, then select %2$s.', 'gpt3-ai-content-generator'), __('Next', 'gpt3-ai-content-generator'), __('Connect', 'gpt3-ai-content-generator'));
-                ?></p>
             </div>
         </li>
         <li><p><?php
@@ -43,11 +39,6 @@ $aipkit_help = static function (string $href): void {
                         $aipkit_help('https://aipower.org/docs/start/connect-' . $aipkit_client . '/');
                     ?></p>
                 <?php endforeach; ?>
-                <p data-client-guide="gemini" inert><?php
-                    /* translators: %s: Connect button. */
-                    $say(__('In Gemini, select %s again to save. In Chat, choose Auto, type @, select AI Puffer and send the prompt below.', 'gpt3-ai-content-generator'), __('Connect', 'gpt3-ai-content-generator'));
-                    $aipkit_help('https://support.google.com/gemini/answer/17209137');
-                ?></p>
                 <div data-assistant-notice hidden>
                     <p class="aipkit-setup__flow-title" data-assistant-title role="status" hidden></p>
                     <p data-assistant-text aria-live="polite" hidden></p>

@@ -45,8 +45,8 @@ final class Announcement
             'aipkit_settings_page' => 'connections',
         ], admin_url('admin.php'));
         $lines = [
-            'content-writer' => __('You can write, edit, and publish posts directly from ChatGPT, Claude or Gemini, without opening WordPress.', 'gpt3-ai-content-generator'),
-            'autogpt' => __('You can handle repetitive tasks, update products, and fix SEO issues using ChatGPT, Claude or Gemini, without opening WordPress.', 'gpt3-ai-content-generator'),
+            'content-writer' => __('You can write, edit, and publish posts directly from ChatGPT or Claude, without opening WordPress.', 'gpt3-ai-content-generator'),
+            'autogpt' => __('You can handle repetitive tasks, update products, and fix SEO issues using ChatGPT or Claude, without opening WordPress.', 'gpt3-ai-content-generator'),
         ];
         ?>
         <div class="aipkit_notification_bar aipkit_notification_bar--promo" data-aipkit-website-tip hidden>
@@ -77,9 +77,9 @@ final class Announcement
             // The same words as the Content Writer tip, naming what the list screen holds.
             'lead' => __('Did you know?', 'gpt3-ai-content-generator'),
             'text' => [
-                'post' => __('You can write, edit, and publish posts directly from ChatGPT, Claude or Gemini, without opening WordPress.', 'gpt3-ai-content-generator'),
-                'page' => __('You can write, edit, and publish pages directly from ChatGPT, Claude or Gemini, without opening WordPress.', 'gpt3-ai-content-generator'),
-                'product' => __('You can create, edit, and publish products directly from ChatGPT, Claude or Gemini, without opening WordPress.', 'gpt3-ai-content-generator'),
+                'post' => __('You can write, edit, and publish posts directly from ChatGPT or Claude, without opening WordPress.', 'gpt3-ai-content-generator'),
+                'page' => __('You can write, edit, and publish pages directly from ChatGPT or Claude, without opening WordPress.', 'gpt3-ai-content-generator'),
+                'product' => __('You can create, edit, and publish products directly from ChatGPT or Claude, without opening WordPress.', 'gpt3-ai-content-generator'),
             ],
             'url' => admin_url('admin.php?page=wpaicg&aipkit_module=stats'),
             'label' => __('Try it free', 'gpt3-ai-content-generator'),
@@ -105,7 +105,7 @@ final class Announcement
         <div class="aipkit_notification_bar aipkit_notification_bar--promo" data-aipkit-cloud-announcement hidden>
             <span class="aipkit_notification_bar__icon" aria-hidden="true"><span class="dashicons dashicons-admin-site-alt3"></span></span>
             <div class="aipkit_notification_bar__content">
-                <p><strong><?php esc_html_e('Manage this site from ChatGPT, Claude or Gemini.', 'gpt3-ai-content-generator'); ?></strong> <?php esc_html_e('Free every month: 2,000 website actions and 25 AI credits.', 'gpt3-ai-content-generator'); ?></p>
+                <p><strong><?php esc_html_e('Manage this site from ChatGPT or Claude.', 'gpt3-ai-content-generator'); ?></strong> <?php esc_html_e('Free every month: 2,000 website actions and 25 AI credits.', 'gpt3-ai-content-generator'); ?></p>
                 <p data-cloud-announcement-feedback role="status" hidden></p>
             </div>
             <a href="<?php echo esc_url($settings_url); ?>" class="aipkit_notification_bar__action is-primary" data-aipkit-cloud-open="website"><?php esc_html_e('Connect for free', 'gpt3-ai-content-generator'); ?></a>

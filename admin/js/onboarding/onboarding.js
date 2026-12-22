@@ -270,9 +270,9 @@ if (root) {
     const websiteReadConfirmed = (assistant = connectedAssistant()) => verification.status === 'verified' && verification.grant === assistant?.grant_id;
     const firstRequestAction = () => $(websiteReadConfirmed() ? '[data-action="after-connect"]' : '[data-action="copy-website-prompt"]');
 
-    const assistantNames = { chatgpt: 'ChatGPT', claude: 'Claude', gemini: 'Gemini', antigravity: 'Antigravity' };
+    const assistantNames = { chatgpt: 'ChatGPT', claude: 'Claude', antigravity: 'Antigravity' };
     // A desktop plugin link opens the installer, not a conversation. Copy only for desktop clients.
-    const assistantHomes = { chatgpt: ['ChatGPT', 'https://chatgpt.com/'], claude: ['Claude', 'https://claude.ai/new'], gemini: ['Gemini', 'https://gemini.google.com/app'] };
+    const assistantHomes = { chatgpt: ['ChatGPT', 'https://chatgpt.com/'], claude: ['Claude', 'https://claude.ai/new'] };
     function renderWebsiteHint(client) {
         const hint = $('[data-website-hint]');
         if (hint.dataset.client === client) return;
@@ -288,9 +288,7 @@ if (root) {
         link.target = '_blank';
         link.rel = 'noopener noreferrer';
         // Insert only the trusted assistant link. Translated instructions stay plain text.
-        const instruction = client === 'gemini'
-            ? __('In %s, select Connect if prompted. In Chat, choose Auto, type @, select AI Puffer and send this prompt.', 'gpt3-ai-content-generator')
-            : __('In %s, select AI Puffer and send this prompt.', 'gpt3-ai-content-generator');
+        const instruction = __('In %s, select AI Puffer and send this prompt.', 'gpt3-ai-content-generator');
         const [before, after] = instruction.split(/%(?:1\$)?s/);
         hint.replaceChildren(before, link, after || '');
     }
@@ -550,8 +548,7 @@ if (root) {
         $('[data-flow-step="connect"]').dataset.state = !ready ? 'locked' : linked ? 'complete' : 'current';
         $('[data-connect-num]').textContent = linked ? '✓' : '3';
         $('[data-assistant-setup]').hidden = !website || !ready || connectionBlocked || linked;
-        assistantChoices.forEach(client => {
-            const pick = $(`[data-assistant="${client}"]`);
+        assistantChoices.forEach(pick => {
             pick.disabled = state.busy || !ready || connectionBlocked;
         });
         renderRoute();
@@ -696,8 +693,8 @@ if (root) {
     }
 
     const assistantPanel = $('[data-assistant-panel]');
-    const assistantChoices = [...Object.keys(assistantHomes), 'other'];
-    const choiceFor = client => assistantHomes[client] ? client : 'other';
+    const assistantChoices = $$('[data-assistant]');
+    const choiceFor = client => assistantChoices.some(pick => pick.dataset.assistant === client) ? client : 'other';
 
     /** The validated hosted-bridge connection page, or an error. */
     function handoff(url, client) {
@@ -823,8 +820,8 @@ if (root) {
             ? (waiting ? pending : remaining) : null);
         $('[data-onboarding-assistant]').hidden = view === 'connected';
         panel.hidden = view === 'form' || view === 'connected';
-        for (const id of assistantChoices) {
-            $(`[data-assistant="${id}"]`).setAttribute('aria-expanded', String(!panel.hidden && target === id));
+        for (const pick of assistantChoices) {
+            pick.setAttribute('aria-expanded', String(!panel.hidden && target === pick.dataset.assistant));
         }
         const again = $('[data-action="assistant-again"]');
         const check = $('[data-action="check-assistant"]');

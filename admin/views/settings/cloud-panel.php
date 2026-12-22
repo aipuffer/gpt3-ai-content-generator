@@ -41,7 +41,6 @@ $aipkit_render_account_fields = static function (string $aipkit_cloud_notice = '
             $aipkit_cloud_refresh = $aipkit_cloud_credits['allowance']['nextRefresh'] ?? null;
             ?>
             <?php // AI Puffer Cloud as an AI provider: the account in one line (balance and account live on Home), then the default model. ?>
-            <div class="aipkit_cloud_pane" data-cloud-pane="credits">
                 <?php if (!empty($aipkit_cloud_display['revoked'])) : ?>
                     <div class="aipkit_cloud_notice aipkit_cloud_notice--warning" role="alert">
                         <p><strong><?php esc_html_e('AI Puffer Cloud no longer accepts this site’s connection', 'gpt3-ai-content-generator'); ?></strong> <?php esc_html_e('This usually happens when the site was connected again from a copy. Disconnect here, then connect again. Your balance is kept.', 'gpt3-ai-content-generator'); ?></p>
@@ -52,7 +51,17 @@ $aipkit_render_account_fields = static function (string $aipkit_cloud_notice = '
                 data-cancel-button="<?php esc_attr_e('Cancel', 'gpt3-ai-content-generator'); ?>"><?php esc_html_e('Disconnect and start again', 'gpt3-ai-content-generator'); ?><span class="aipkit_spinner" aria-hidden="true"></span></button>
                     </div>
                 <?php endif; ?>
+                <?php if ($aipkit_cloud_state === 'verify') : ?>
+                    <div class="aipkit_mcp_email">
+                        <h3><?php esc_html_e('Check your email', 'gpt3-ai-content-generator'); ?></h3>
+                        <p><?php
+                            /* translators: %s: account email address. */
+                            echo esc_html(sprintf(__('Open the verification link sent to %s, then return here.', 'gpt3-ai-content-generator'), $aipkit_cloud_display['email']));
+                        ?> <a href="<?php echo esc_url(admin_url('admin.php?page=wpaicg&aipkit_module=stats#aipkit_usage_cloud_account')); ?>"><?php esc_html_e('Change email', 'gpt3-ai-content-generator'); ?></a></p>
+                    </div>
+                <?php endif; ?>
                 <?php echo Connection::email_recovery_html(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Shared renderer escapes every value. ?>
+            <div class="aipkit_cloud_pane" data-cloud-pane="credits">
                 <section class="aipkit_settings_provider_panel_section">
                     <h3 class="aipkit_settings_provider_panel_section_title"><?php esc_html_e('Connection', 'gpt3-ai-content-generator'); ?></h3>
                     <div class="aipkit_cloud_connection_row">
@@ -101,7 +110,10 @@ $aipkit_render_account_fields = static function (string $aipkit_cloud_notice = '
             </form>
 
         <?php else : ?>
-            <?php // One account covers both, so the sign-up names both free allowances wherever it opens. ?>
+            <div class="aipkit_mcp_email">
+                <h3><?php esc_html_e('Connect your website', 'gpt3-ai-content-generator'); ?></h3>
+                <p><?php esc_html_e('Use your email to connect this site to AI Puffer.', 'gpt3-ai-content-generator'); ?></p>
+            </div>
             <div class="aipkit_cloud_hero">
                 <span class="aipkit_cloud_hero_eyebrow"><?php esc_html_e('Free every month · no API key', 'gpt3-ai-content-generator'); ?></span>
                 <div class="aipkit_cloud_hero_tiles">
@@ -113,7 +125,7 @@ $aipkit_render_account_fields = static function (string $aipkit_cloud_notice = '
                     <div class="aipkit_cloud_hero_tile">
                         <strong><?php echo esc_html(number_format_i18n(2000)); ?></strong>
                         <span class="aipkit_cloud_hero_tile_label"><?php esc_html_e('website actions', 'gpt3-ai-content-generator'); ?></span>
-                        <span class="aipkit_cloud_hero_text"><?php esc_html_e('Use ChatGPT, Claude or Gemini to read posts, write drafts and update your site.', 'gpt3-ai-content-generator'); ?></span>
+                        <span class="aipkit_cloud_hero_text"><?php esc_html_e('Use ChatGPT or Claude to read posts, write drafts and update your site.', 'gpt3-ai-content-generator'); ?></span>
                     </div>
                 </div>
                 <p class="aipkit_cloud_hero_text"><?php esc_html_e('Verify your email to receive free AI credits. Connect an assistant to start your monthly website actions.', 'gpt3-ai-content-generator'); ?></p>
@@ -252,14 +264,15 @@ $aipkit_cloud_model_field = [
 >
     <div class="aipkit-modal-content aipkit_settings_provider_panel" role="dialog" aria-modal="true" aria-labelledby="aipkit_cloud_panel_title">
         <div class="aipkit_settings_provider_panel_header">
+            <button type="button" class="aipkit_mcp_back" data-mcp-back aria-label="<?php esc_attr_e('Back', 'gpt3-ai-content-generator'); ?>" hidden><span class="dashicons dashicons-arrow-left-alt2" aria-hidden="true"></span></button>
             <span class="aipkit_settings_provider_logo" aria-hidden="true"><img src="<?php echo esc_url(WPAICG_LOGO_URL); ?>" alt="" /></span>
             <div class="aipkit_settings_provider_panel_heading">
                 <div class="aipkit_settings_provider_panel_title_row">
                     <?php // One sheet, two jobs: AI Puffer Cloud as an AI provider (from Settings › AI), or Manage my website (everywhere else). ?>
-                    <h2 class="aipkit_settings_provider_panel_title" id="aipkit_cloud_panel_title" tabindex="-1" data-cloud-title-provider="<?php esc_attr_e('AI Puffer Cloud', 'gpt3-ai-content-generator'); ?>" data-cloud-title-website="<?php esc_attr_e('Manage my website', 'gpt3-ai-content-generator'); ?>"><?php esc_html_e('AI Puffer Cloud', 'gpt3-ai-content-generator'); ?></h2>
+                    <h2 class="aipkit_settings_provider_panel_title" id="aipkit_cloud_panel_title" tabindex="-1" data-cloud-title-provider="<?php esc_attr_e('AI Puffer Cloud', 'gpt3-ai-content-generator'); ?>" data-cloud-title-website="<?php esc_attr_e('Website assistants', 'gpt3-ai-content-generator'); ?>"><?php esc_html_e('AI Puffer Cloud', 'gpt3-ai-content-generator'); ?></h2>
                     <span class="aipkit_cloud_panel_pill" data-cloud-panel-pill></span>
                 </div>
-                <p class="aipkit_settings_provider_panel_hint" data-cloud-panel-sub data-default-text="<?php esc_attr_e('AI models and website management, no API key.', 'gpt3-ai-content-generator'); ?>"></p>
+                <p class="aipkit_settings_provider_panel_hint" data-cloud-panel-sub data-website-address="<?php echo esc_attr(untrailingslashit(preg_replace('~^https?://~i', '', home_url()))); ?>" data-default-text="<?php esc_attr_e('AI models and website management, no API key.', 'gpt3-ai-content-generator'); ?>"></p>
             </div>
             <button type="button" class="aipkit_settings_provider_panel_close" data-aipkit-provider-modal-close aria-label="<?php esc_attr_e('Close', 'gpt3-ai-content-generator'); ?>"><span class="dashicons dashicons-no-alt" aria-hidden="true"></span></button>
         </div>

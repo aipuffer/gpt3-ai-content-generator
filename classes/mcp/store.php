@@ -137,7 +137,7 @@ final class Store {
     {
         global $wpdb;
         // A display name supplied by a custom OAuth client is not an assistant identity.
-        $app = is_string($approved_app) && isset(Registry::ASSISTANTS[$approved_app]) ? $approved_app : 'other';
+        $app = is_string($approved_app) && isset(Registry::DIRECTORY_CLIENTS[$approved_app]) ? $approved_app : 'other';
         $table = self::table();
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Atomically claim an unbound pending grant.
         $bound = $wpdb->update($table,

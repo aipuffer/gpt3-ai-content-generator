@@ -301,7 +301,7 @@ $aipkit_setup_tool_nav = static function (): void {
                                     </button>
                                 </div>
                             </div>
-                            <?php \WPAICG\Mcp\Settings::render_assistant_instructions('aipkit-setup__muted', 'chatgpt', true); ?>
+                            <?php \WPAICG\Mcp\Settings::render_assistant_instructions(); ?>
                             <div data-assistant-terms <?php echo $aipkit_setup['cloud']['websiteTermsAccepted'] ? 'hidden' : ''; ?>>
                                 <?php \WPAICG\Mcp\Settings::render_connection_terms('aipkit-setup__muted'); ?>
                             </div>

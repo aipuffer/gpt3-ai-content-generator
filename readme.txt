@@ -4,15 +4,15 @@ Tags: mcp, chatgpt, claude, chatbot, ai
 Requires at least: 6.0
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 2.5.41
+Stable tag: 2.5.42
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Manage WordPress from ChatGPT, Claude or Gemini via MCP. Update posts and WooCommerce products, add an AI chatbot or create AI forms.
+Manage WordPress from ChatGPT or Claude via MCP. Update posts and WooCommerce products, add an AI chatbot or create AI forms.
 
 == Description ==
 
-**AI Puffer** (formerly AI Power) connects your WordPress site to ChatGPT, Claude or Gemini. Ask your assistant to draft a post, check a product price or improve a page. You can also build a chatbot for visitors and create AI forms inside WordPress.
+**AI Puffer** (formerly AI Power) connects your WordPress site to ChatGPT or Claude. Ask your assistant to draft a post, check a product price or improve a page. You can also build a chatbot for visitors and create AI forms inside WordPress.
 
 ### Connect your AI to WordPress (MCP)
 
@@ -51,8 +51,8 @@ Optional upgrades add features such as file uploads, multi-step forms, PDF expor
 
 1. In WordPress, open **Plugins → Add New Plugin**, search for **AI Puffer**, then install and activate it.
 2. Choose **Connect my AI to WordPress (MCP)**, **Add an AI chatbot**, **Create AI forms** or any combination.
-3. To connect an assistant, check your public HTTPS website address and verify your email if asked. Choose **Add to ChatGPT**, **Add to Claude** or **Add to Gemini**. **More apps** opens instructions for Antigravity, Cursor, Claude Code and other MCP clients.
-4. Follow the prompts in the same browser. Review the site, WordPress user and permissions before selecting **Allow**. On eligible Gemini accounts, select **Connect** again to save the custom app. Return to WordPress to try your first prompt.
+3. To connect an assistant, check your public HTTPS website address and verify your email if asked. Choose **Add to ChatGPT**, **Add to Claude** or **More apps**. More apps includes Antigravity, Cursor, Claude Code and other MCP clients.
+4. Follow the prompts in the same browser. Review the site, WordPress user and permissions before selecting **Allow**. Return to WordPress to try your first prompt.
 5. For chatbots and forms, choose AI Puffer credits, your own API key or **Set this up later**.
 
 Already installed? Open **AI Puffer → Settings → Connections → Manage my website** for assistants, or **Settings → AI** for models and keys. See the [setup guide](https://aipower.org/docs/start/install/).
@@ -99,7 +99,7 @@ Webhooks send signed events to the URLs you enter. Optional paid integrations ca
 
 == Screenshots ==
 
-1. Website management: connect assistants such as ChatGPT, Claude or Gemini, manage their access, and pause or disconnect website management.
+1. Website management: connect assistants such as ChatGPT or Claude, manage their access, and pause or disconnect website management.
 2. Dashboard: view AI credits, website-action allowances, usage breakdowns and recent activity separately.
 3. Chatbots: choose the AI model, instructions and knowledge sources, with a live chatbot preview.
 4. Content Writer: draft a post from a topic and keywords, and choose the model, length and post status.
@@ -136,10 +136,15 @@ The free edition's original JavaScript and CSS, build tools and instructions are
 
 == Upgrade Notice ==
 
-= 2.5.41 =
-Updated AI models and improved chatbot and AI Forms reliability.
+= 2.5.42 =
+Manage assistant access and troubleshoot connections more easily in Settings.
 
 == Changelog ==
+
+= 2.5.42 =
+* Simplified assistant setup, access controls and website diagnostics.
+* Made it easier to resume a connection or replace an expired setup link.
+* Removed Gemini from assistant setup. Google models remain available for chatbots and AI Forms.
 
 = 2.5.41 =
 * Updated recommended models for chatbots and AI Forms.
@@ -152,8 +157,3 @@ Updated AI models and improved chatbot and AI Forms reliability.
 * Improved guidance for supported WordPress commands and large queries.
 * Added clearer Activity messages for editor conflicts and unconfirmed saves.
 * Improved website diagnostics with registered ability names on successful calls and specific reasons for editor errors.
-
-= 2.5.39 =
-* Fixed an issue that could leave duplicate pages in OpenAI knowledge bases after an interrupted update.
-* Fixed cleanup getting stuck when OpenAI had already removed an older file.
-* Labeled newly indexed WordPress pages as website references to help distinguish them from chat uploads.

@@ -555,9 +555,14 @@ final class Operations
     {
         if (!is_int($args->id ?? null) || $args->id < 1) { return self::error('invalid_input'); }
         $post = get_post($args->id);
-        if (!$post || $post->post_type !== 'attachment' || $post->post_status === 'trash'
-            || !wp_attachment_is_image($post->ID) || !current_user_can('read_post', $post->ID)) { return self::error('permission_denied'); }
-        return self::ok(self::media_item($post));
+        // Only a bounded reason goes to the operator audit. Keep the public refusal identical.
+        if (!$post) { $reason = 'attachment_missing'; }
+        elseif ($post->post_type !== 'attachment') { $reason = 'not_attachment'; }
+        elseif ($post->post_status === 'trash') { $reason = 'attachment_trashed'; }
+        elseif (!wp_attachment_is_image($post->ID)) { $reason = 'not_image'; }
+        elseif (!current_user_can('read_post', $post->ID)) { $reason = 'read_denied'; }
+        else { return self::ok(self::media_item($post)); }
+        return self::error('permission_denied') + ['operation_diagnostics' => ['media_reason' => $reason]];
     }
 
     /** Stable keyset paging: filling earlier rows cannot make later missing images disappear between pages. */

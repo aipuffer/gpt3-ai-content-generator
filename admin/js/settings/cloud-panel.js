@@ -6,7 +6,7 @@ import { bindCloudConnection } from './cloud-connection.js';
  * model) when opened from Settings › AI. The account and the credit balance live on Home.
  *
  * Openers name the job with data-aipkit-cloud-open ("website", anything else is the provider sheet), and website
- * openers may name a first step with data-aipkit-website-start (chatgpt, claude, gemini or resume); Settings'
+ * openers may name a first step with data-aipkit-website-start (chatgpt, claude or resume); Settings'
  * provider sheets open and close the panel itself. Its Cloud section and Website pane are replaced by their own
  * scripts, so the header and footer follow whatever those parts say (their data-cloud-* attributes) instead of being
  * re-rendered here. Other entry points mount the same panel over their current workspace.
@@ -19,7 +19,7 @@ const setHidden = (element, hidden) => {
 let panelRequest = null;
 let lastOpener = null;
 // A website opener can also name a first step (data-aipkit-website-start): Set up for a named assistant, or Resume.
-const STEPS = ['chatgpt', 'claude', 'gemini', 'resume'];
+const STEPS = ['chatgpt', 'claude', 'resume'];
 let pendingStep = null;
 
 /**
@@ -30,11 +30,14 @@ function startStep(panel, step) {
     const pane = panel.querySelector('#aipkit_cloud_website');
     if (!pane || panel.dataset.cloudTab !== 'website') return;
     const control = step === 'resume'
-        ? pane.querySelector('[data-mcp-action="resume"]')
+        ? pane.querySelector('[data-do="resume"]')
         : pane.querySelector(`[data-mcp-connect] button[name="client"][value="${step}"]`);
+    if (!control && step !== 'resume' && ['signup','confirm','verify'].includes(panel.dataset.cloudState)) {
+        // Remember the choice in this sheet, without opening a tab from an email callback.
+        panel.dataset.websiteIntent = step;
+    }
     if (!control || control.disabled || !control.getClientRects().length) return;
-    if (step === 'resume') control.click();
-    else control.form?.requestSubmit(control);
+    control.click();
 }
 
 function setTab(panel, tab) {
@@ -59,13 +62,15 @@ function sync(panel) {
     if (pill) {
         pill.textContent = section?.dataset.cloudLabel || '';
         pill.className = `aipkit_cloud_panel_pill${state === 'connected' ? ' is-ok' : state === 'signup' ? '' : ' is-warn'}`;
-        setHidden(pill, website && connected);
+        setHidden(pill, website);
     }
     const sub = panel.querySelector('[data-cloud-panel-sub]');
     if (sub) {
         const email = section?.dataset.cloudSub || '';
-        sub.textContent = website && connected && email ? `AI Puffer Cloud · ${email}` : email || sub.dataset.defaultText || '';
+        sub.textContent = website && sub.dataset.websiteAddress ? sub.dataset.websiteAddress : email || sub.dataset.defaultText || '';
     }
+    const back = panel.querySelector('[data-mcp-back]');
+    if (back) setHidden(back, !website || !panel.querySelector('#aipkit_cloud_website')?.dataset.deep);
     panel.querySelectorAll('[data-cloud-connected-only]').forEach((part) => { setHidden(part, !connected); });
     panel.querySelectorAll('[data-cloud-provider-only]').forEach((part) => { if (website) setHidden(part, true); });
 }
@@ -79,8 +84,7 @@ function bindPanel(panel) {
     new MutationObserver(() => {
         if (pending) return;
         pending = window.requestAnimationFrame(() => { pending = 0; sync(panel); });
-    }).observe(panel.querySelector('#aipkit_cloud_panel_body'), { childList: true, subtree: true, attributes: true, attributeFilter: ['data-mcp-enabled', 'hidden'] });
-
+    }).observe(panel.querySelector('#aipkit_cloud_panel_body'), { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });
 }
 
 /** Fetch only the shared sheet. Its parent module, input values and generated output stay mounted. */
@@ -154,12 +158,6 @@ document.addEventListener('click', (event) => {
         event.preventDefault();
         void openInWorkspace(opener);
         return;
-    }
-    const switcher = event.target.closest('[data-cloud-tab-switch]');
-    const panel = getPanel();
-    if (switcher && panel?.contains(switcher)) {
-        setTab(panel, switcher.dataset.cloudTabSwitch);
-        panel.querySelector('#aipkit_cloud_panel_title')?.focus();
     }
 }, true);
 

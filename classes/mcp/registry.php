@@ -23,10 +23,8 @@ final class Registry
     /** Levels an owner can choose. The older content_editor and publisher stay valid for connections that have them. */
     public const LEVELS = ['read_only', 'standard', 'trusted'];
     public const DEFAULT_LEVEL = 'trusted';
-    // Gemini custom apps start in WordPress. Only directory clients may start a request from their listing.
     public const DIRECTORY_CLIENTS = ['chatgpt' => 'ChatGPT', 'claude' => 'Claude', 'antigravity' => 'Antigravity'];
-    public const WEB_ASSISTANTS = ['chatgpt' => self::DIRECTORY_CLIENTS['chatgpt'], 'claude' => self::DIRECTORY_CLIENTS['claude'], 'gemini' => 'Gemini'];
-    public const ASSISTANTS = self::WEB_ASSISTANTS + self::DIRECTORY_CLIENTS;
+    public const WEB_ASSISTANTS = ['chatgpt' => self::DIRECTORY_CLIENTS['chatgpt'], 'claude' => self::DIRECTORY_CLIENTS['claude']];
 
     private const LEVEL_SCOPES = [
         'read_only' => ['content:read'],

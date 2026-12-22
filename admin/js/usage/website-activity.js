@@ -109,7 +109,7 @@ export function createWebsiteActivity(deps) {
                 <li class="aipkit_usage_state aipkit_usage_website_empty">
                     <span class="aipkit_usage_feed_icon is-website" aria-hidden="true">W</span>
                     <p><strong>${escapeHtml(__('Website management is off', 'gpt3-ai-content-generator'))}</strong></p>
-                    <p>${escapeHtml(__('Use ChatGPT, Claude or Gemini to read posts, write drafts and update your site.', 'gpt3-ai-content-generator'))}</p>
+                    <p>${escapeHtml(__('Use ChatGPT or Claude to read posts, write drafts and update your site.', 'gpt3-ai-content-generator'))}</p>
                     <button type="button" class="aipkit_usage_btn aipkit_usage_btn--primary aipkit_usage_btn--small" data-aipkit-cloud-open="website" aria-haspopup="dialog">${escapeHtml(__('Set up', 'gpt3-ai-content-generator'))}</button>
                 </li>
             `;

@@ -46,7 +46,7 @@ final class Screens
     /** The assistant's name as the owner chose or the bridge reported it. */
     public static function client_label(?array $grant): string
     {
-        $hints = Registry::ASSISTANTS;
+        $hints = Registry::DIRECTORY_CLIENTS;
         if (!$grant) { return __('your assistant', 'gpt3-ai-content-generator'); }
         return (string) ($grant['client_name'] ?: ($hints[$grant['client_hint']] ?? __('your assistant', 'gpt3-ai-content-generator')));
     }
