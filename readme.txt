@@ -4,7 +4,7 @@ Tags: mcp, chatgpt, claude, chatbot, ai
 Requires at least: 6.0
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 2.5.42
+Stable tag: 2.5.43
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,10 +136,14 @@ The free edition's original JavaScript and CSS, build tools and instructions are
 
 == Upgrade Notice ==
 
-= 2.5.42 =
-Manage assistant access and troubleshoot connections more easily in Settings.
+= 2.5.43 =
+Security update for website management and improved email verification.
 
 == Changelog ==
+
+= 2.5.43 =
+* Fixed permission checks for website commands, protected content and custom fields.
+* Fixed missing confirmation emails for some existing Freemius accounts and improved resend feedback.
 
 = 2.5.42 =
 * Simplified assistant setup, access controls and website diagnostics.
@@ -151,9 +155,3 @@ Manage assistant access and troubleshoot connections more easily in Settings.
 * Fixed missing AI Forms styles and submission issues.
 * Fixed outdated permissions for disconnected assistants.
 * Simplified onboarding.
-
-= 2.5.40 =
-* Updated Gutenberg examples to start with standard WordPress blocks and show GenerateBlocks options only when available.
-* Improved guidance for supported WordPress commands and large queries.
-* Added clearer Activity messages for editor conflicts and unconfirmed saves.
-* Improved website diagnostics with registered ability names on successful calls and specific reasons for editor errors.

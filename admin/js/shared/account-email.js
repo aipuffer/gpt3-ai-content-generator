@@ -2,7 +2,7 @@ const __ = window.wp?.i18n?.__ || ((text) => text);
 const sprintf = window.wp?.i18n?.sprintf || ((format, ...args) => args.reduce((text, arg) => text.replace('%s', arg), format));
 
 /** Freemius email editing shared by onboarding, Usage and provider dialogs. */
-export function bindAccountEmail(root, { busy, refresh, onEdit = () => {} }) {
+export function bindAccountEmail(root, { busy, refresh, onEdit = () => {}, origin = 'onboarding' }) {
     let active = null, saving = false, paused = [];
     // An ownership change needs two emails approved; it reaches this site only when the final link opens it.
     let pending = null;
@@ -216,23 +216,29 @@ export function bindAccountEmail(root, { busy, refresh, onEdit = () => {} }) {
             cancel();
         }
     }
-    function resendEmail(resend, status, resendUrl) {
+    function resendEmail(resend, status, security) {
         return busy(resend, async () => {
             status.hidden = false;
             status.dataset.tone = 'warn';
             status.textContent = __('Sending verification email…', 'gpt3-ai-content-generator');
             try {
-                const url = new URL(resendUrl, window.location.href);
-                const account = new URL(root.querySelector('[data-cloud-manage-email]').href, window.location.href);
-                if (url.origin !== window.location.origin || url.pathname !== account.pathname || url.searchParams.get('page') !== account.searchParams.get('page') || url.searchParams.get('fs_action') !== 'verify_email') throw new Error('invalid_url');
-                const response = await fetch(url.href, { credentials: 'same-origin', redirect: 'follow' });
-                if (!response.ok || new URL(response.url).origin !== url.origin) throw new Error('request_failed');
-                const page = new DOMParser().parseFromString(await response.text(), 'text/html');
-                const email = root.querySelector('[data-cloud-email]').textContent.trim();
-                const notice = [...page.querySelectorAll('.fs-notice.success')].find(element => email && element.textContent.includes(email));
-                if (!notice) throw new Error('unconfirmed');
-                status.dataset.tone = 'ok';
-                status.textContent = notice.querySelector('.fs-notice-body')?.textContent.trim() || __('Verification email requested. Check your inbox.', 'gpt3-ai-content-generator');
+                const body = new URLSearchParams({ action: 'aipkit_cloud_connection', cloud_action: 'resend', cloud_origin: origin, security });
+                const response = await fetch(window.ajaxurl, { method: 'POST', credentials: 'same-origin', body });
+                const result = response.ok && await response.json();
+                const code = result?.success && result.data?.status;
+                if (code === 'verified') {
+                    await refresh({ verifyEmail: true });
+                    status.dataset.tone = 'ok';
+                    status.textContent = __('Your email is already verified.', 'gpt3-ai-content-generator');
+                } else if (code === 'registration_wait') {
+                    status.textContent = __('Wait a minute before requesting another email.', 'gpt3-ai-content-generator');
+                } else if (code === 'stale_account') {
+                    status.dataset.tone = 'bad';
+                    status.textContent = __('Account details changed or expired. Reload this page before trying again.', 'gpt3-ai-content-generator');
+                } else if (code === 'verification_requested') {
+                    status.dataset.tone = 'ok';
+                    status.textContent = __('Verification requested. Check your inbox.', 'gpt3-ai-content-generator');
+                } else { throw new Error('unconfirmed'); }
             } catch (_) {
                 status.dataset.tone = 'bad';
                 status.textContent = __('Could not confirm the email request. Please try again shortly.', 'gpt3-ai-content-generator');
@@ -250,8 +256,8 @@ export function bindAccountEmail(root, { busy, refresh, onEdit = () => {} }) {
         if (resend && root.contains(resend)) {
             event.preventDefault();
             if (resend.disabled) return;
-            const status = resend.closest('.aipkit_cloud_email_recovery').querySelector('[data-cloud-resend-status]');
-            resendEmail(resend, status, resend.dataset.url);
+            const status = resend.closest('.aipkit_cloud_email_recovery').querySelector('[data-cloud-verification-status]');
+            resendEmail(resend, status, resend.dataset.security);
             return;
         }
         const button = event.target.closest('[data-action="edit-email"], [data-action="cancel-email"]');

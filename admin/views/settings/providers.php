@@ -18,7 +18,7 @@ $aipkit_cloud_renderers_only = true;
 include __DIR__ . '/cloud-panel.php';
 unset($aipkit_cloud_renderers_only);
 if (!empty($aipkit_account_fields_only)) {
-    $aipkit_render_account_fields($aipkit_cloud_notice ?? '');
+    $aipkit_render_account_fields($aipkit_cloud_notice ?? '', $aipkit_email_recovery ?? null);
     return;
 }
 

@@ -191,14 +191,16 @@ $aipkit_setup_tool_nav = static function (): void {
                                             <span class="aipkit-setup__inbox-icon" aria-hidden="true"><?php $aipkit_setup_icon('M3 6h18v12H3zM3 7l9 6 9-6', 24, 'currentColor', '1.8'); ?></span>
                                             <strong class="aipkit-setup__inbox-title"><?php esc_html_e('Check your inbox', 'gpt3-ai-content-generator'); ?></strong>
                                             <p class="aipkit-setup__muted"><?php printf(
-                                                /* translators: %s: email address the confirmation link was sent to. */
-                                                esc_html__('Link sent to %s', 'gpt3-ai-content-generator'),
+                                                /* translators: %s: email address awaiting confirmation. */
+                                                esc_html__('Confirm %s', 'gpt3-ai-content-generator'),
                                                 '<strong data-inbox-email>' . esc_html($aipkit_setup['cloud']['email']) . '</strong>'
                                             ); ?><button type="button" class="aipkit-setup__link" data-action="inbox-change" aria-label="<?php esc_attr_e('Use a different email', 'gpt3-ai-content-generator'); ?>"><?php esc_html_e('Change', 'gpt3-ai-content-generator'); ?></button></p>
-                                            <button type="button" class="aipkit-setup__btn" data-action="inbox-confirm"><?php esc_html_e('I’ve confirmed it', 'gpt3-ai-content-generator'); ?></button>
+                                            <div class="aipkit_verify_actions">
+                                                <button type="button" class="aipkit-setup__btn" data-action="inbox-confirm"><?php esc_html_e('I’ve verified my email', 'gpt3-ai-content-generator'); ?></button>
+                                                <button type="button" class="aipkit-setup__link" data-action="inbox-resend" data-security="<?php echo esc_attr($aipkit_setup['cloud']['resendNonce']); ?>" <?php echo $aipkit_setup['cloud']['connected'] && !$aipkit_setup['cloud']['resendNonce'] ? 'hidden' : ''; ?>><?php esc_html_e('Resend email', 'gpt3-ai-content-generator'); ?></button>
+                                            </div>
                                             <p class="aipkit-setup__inbox-fine">
                                                 <span role="status"><span data-inbox-note hidden></span><span><?php esc_html_e('Open the link in your email. We’ll check when you return.', 'gpt3-ai-content-generator'); ?></span></span>
-                                                <button type="button" class="aipkit-setup__link" data-action="inbox-resend" <?php echo $aipkit_setup['cloud']['connected'] && !$aipkit_setup['cloud']['resendEmailUrl'] ? 'hidden' : ''; ?>><?php esc_html_e('Resend email', 'gpt3-ai-content-generator'); ?></button>
                                             </p>
                                         </div>
                                         <button type="button" class="aipkit-setup__link aipkit-setup__inbox-back" data-action="inbox-back"><?php esc_html_e('← Back to inbox', 'gpt3-ai-content-generator'); ?></button>

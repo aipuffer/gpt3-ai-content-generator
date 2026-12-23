@@ -4276,7 +4276,7 @@ body.aipkit_usage_drawer_open {
 #aipkit_stats_container .aipkit_usage_header_copy { order: 0; margin-right: auto; }
 #aipkit_stats_container .aipkit_usage_account_menu { order: 1; }
 #aipkit_stats_container .aipkit_usage_header_actions { order: 2; margin-left: 0; }
-#aipkit_stats_container .aipkit_usage_account_notice, #aipkit_stats_container .aipkit_usage_account > .aipkit_cloud_feedback { order: 3; flex: 1 0 100%; }
+#aipkit_stats_container .aipkit_usage_account_notice, #aipkit_stats_container .aipkit_usage_account > :is(.aipkit_cloud_email_recovery, .aipkit_cloud_feedback) { order: 3; flex: 1 0 100%; }
 #aipkit_stats_container .aipkit_usage_account > .aipkit_cloud_feedback { margin: 0; }
 #aipkit_stats_container .aipkit_usage_account > .aipkit_cloud_feedback:empty { display: none; }
 #aipkit_stats_container .aipkit_usage_account_menu { position: relative; }
@@ -4308,7 +4308,6 @@ body.aipkit_usage_drawer_open {
 #aipkit_stats_container .aipkit_usage_account_disconnect { margin: 0; }
 #aipkit_stats_container .aipkit_usage_account_notice { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 10px 14px; border: 1px solid #f3dfa6; border-radius: 12px; background: #fffdf5; color: var(--aipkit-usage-ink); font-size: 13px; }
 #aipkit_stats_container .aipkit_usage_account_notice > p { flex: 1 1 320px; min-width: 0; margin: 0; }
-#aipkit_stats_container .aipkit_usage_account_notice .aipkit_cloud_email_recovery { flex: 1; margin: 0; padding: 0; border: 0; background: none; }
 
 /* AI credits card: Details opens where the balance comes from, in place. */
 

@@ -4710,7 +4710,8 @@ import { createWebsiteActivity } from './website-activity.js';
         if (state.view !== 'website') {
             websiteActivity?.prefetchCounts();
         }
-        refreshCloudCredits(container);
+        // A verification check reads the balance too. Don't race it for the connection lock.
+        if (!container.querySelector('#aipkit_usage_cloud_account .aipkit_cloud_email_recovery')) refreshCloudCredits(container);
         refreshWebsiteActions(container);
         if (BILLING_TABS.includes(requestedTab) && elements.billingDrawer) {
             activateTab(requestedTab);

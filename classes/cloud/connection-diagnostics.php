@@ -31,7 +31,7 @@ final class ConnectionDiagnostics
         finally {
             remove_action('http_api_debug', [self::class, 'observe'], 10);
             self::$report['durationMs'] = min(180000, max(0, (int) round((microtime(true) - self::$started) * 1000)));
-            self::$report['outcome'] = $status === 'connected' ? 'connected' : (in_array($status, ['confirm_email', 'registration_wait', 'invalid_email'], true) ? 'pending' : 'failed');
+            self::$report['outcome'] = $status === 'connected' ? 'connected' : (in_array($status, ['confirm_email', 'confirm_email_resend', 'registration_wait', 'invalid_email'], true) ? 'pending' : 'failed');
             if (self::$report['code'] === 'connection_unavailable' || self::$report['outcome'] !== 'failed') { self::$report['code'] = $status; }
             // A small, non-autoloaded local history remains available if reporting is blocked.
             // Recording diagnostics must never change the connection outcome.
@@ -42,7 +42,8 @@ final class ConnectionDiagnostics
                 update_option(self::OPTION, array_slice(array_values($saved), -10), false);
             } catch (\Throwable $error) { /* The connection result has priority over its diagnostic record. */ }
         }
-        return $status;
+        // Resending changes the diagnostic event, not the pending state shown by the UI.
+        return $status === 'confirm_email_resend' ? 'confirm_email' : $status;
     }
 
     public static function stage(string $stage): void

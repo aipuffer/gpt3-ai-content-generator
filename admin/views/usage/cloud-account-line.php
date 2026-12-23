@@ -51,9 +51,9 @@ $aipkit_cloud_line_disconnect = static function (string $label, string $class): 
                 <p><strong><?php esc_html_e('AI Puffer Cloud no longer accepts this site’s connection', 'gpt3-ai-content-generator'); ?></strong> <?php esc_html_e('This usually happens when the site was connected again from a copy. Disconnect here, then connect again. Your balance is kept.', 'gpt3-ai-content-generator'); ?></p>
                 <?php $aipkit_cloud_line_disconnect(__('Disconnect and start again', 'gpt3-ai-content-generator'), 'aipkit_usage_btn aipkit_usage_btn--primary'); ?>
             </div>
-        <?php elseif ($aipkit_cloud_line_state === 'verify' && ($aipkit_cloud_line_recovery = Connection::email_recovery_html()) !== '') : ?>
+        <?php elseif ($aipkit_cloud_line_state === 'verify' && ($aipkit_cloud_line_recovery = $aipkit_email_recovery ?? Connection::email_recovery_html()) !== '') : ?>
             <?php // Waiting for the email confirmation: the shared resend and "I've verified" controls. ?>
-            <div class="aipkit_usage_account_notice"><?php echo $aipkit_cloud_line_recovery; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Shared renderer escapes every value. ?></div>
+            <?php echo $aipkit_cloud_line_recovery; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Shared renderer escapes every value. ?>
         <?php elseif ($aipkit_cloud_line_state === 'unavailable') : ?>
             <div class="aipkit_usage_account_notice" role="status"><p><?php esc_html_e('Temporarily unavailable. Your connection is kept. Try again shortly.', 'gpt3-ai-content-generator'); ?></p></div>
         <?php endif; ?>

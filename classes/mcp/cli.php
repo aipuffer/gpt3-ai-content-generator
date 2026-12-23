@@ -191,7 +191,7 @@ final class Cli
                 'label' => $read ? 'WP-CLI: read' : 'WP-CLI: change',
                 // Discovery returns at most 600 characters. Keep each complete description within that budget.
                 'description' => $read
-                    ? 'Run one supported read-only WordPress command, starting with wp. Examples: wp plugin list; wp plugin search rank-math; wp help. Only commands and flags listed by wp help are supported. Call wp help without arguments; this is a WordPress API adapter, not a shell or full WP-CLI. Do not add --fields; JSON output is the default. Inspect plugins, themes, posts, media, comments, users, roles/capabilities, menus, options/settings, cache, cron, rewrite, WordPress core and SQL/database tables. Use ai-puffer/wp-cli-write for changes.'
+                    ? 'Run one supported read-only WordPress command, starting with wp. Examples: wp plugin list; wp plugin search rank-math; wp help. Only commands and flags listed by wp help are supported. Run wp help without arguments. No shell. Do not add --fields. JSON is the default. Inspect posts, media, comments, users, roles/capabilities, menus, options/settings, cache, cron, rewrite, WordPress core and SQL/database tables. Post metadata needs edit access and field permission. Plugin and theme lists require activate_plugins and switch_themes respectively. Use ai-puffer/wp-cli-write for changes.'
                     : 'Run one supported WordPress change, starting with wp. Example: wp plugin install seo-by-rank-math --activate. Only commands and flags listed by wp help are supported. Do not add --fields; JSON is default. A WordPress API adapter, not a shell or full WP-CLI. Existing user permissions and approvals apply. Post/media edits need --expected-version from a fresh read. Plugin/theme installs and updates use official WordPress.org packages. Manage WordPress core, posts, media, comments, menus, options/settings, users, roles/capabilities, plugins, themes, cache, cron, rewrite and SQL/database tables.',
                 'category' => Abilities::CATEGORY,
                 'input_schema' => ['type' => 'object', 'properties' => ['command' => [
@@ -199,8 +199,13 @@ final class Cli
                     'description' => 'One complete command starting with wp. First call wp help without arguments via ai-puffer/wp-cli-read. Match the exact subcommand, positional count and allowed flags. For large reads, filter by ID ranges and select only needed columns. A small LIMIT alone may still scan too many source rows. Normal WP-CLI flags are not automatically supported. Ordinary post commands support posts/pages only; discover custom-type REST routes with wp post-type list. Omit --fields; JSON is the default output. ' . ($read ? 'Read-only commands only. Examples: wp plugin list; wp plugin search rank-math; wp help.' : 'Website changes only. Example: wp plugin install seo-by-rank-math --activate. Read help with ai-puffer/wp-cli-read.'),
                     'examples' => $read ? ['wp plugin list', 'wp plugin search rank-math', 'wp help'] : ['wp plugin install seo-by-rank-math --activate'],
                 ]], 'required' => ['command'], 'additionalProperties' => false],
-                'meta' => ['public' => true, 'annotations' => ['readonly' => $read, 'destructive' => !$read]],
-                'permission_callback' => static function (): bool { return current_user_can('read'); },
+                // These commands belong to the assistant connection, not the core REST runner.
+                'meta' => ['show_in_rest' => false, 'mcp' => ['public' => true],
+                    'annotations' => ['readonly' => $read, 'destructive' => !$read]],
+                'permission_callback' => static function (): bool {
+                    return current_user_can('read') && (current_user_can('edit_posts') || current_user_can('edit_pages')
+                        || current_user_can('edit_products') || current_user_can('manage_options'));
+                },
                 'execute_callback' => static function ($input) use ($read) {
                     // Managed changes go through the executor's journal and approval path, not a direct ability callback.
                     if (!$read) { return new \WP_Error('managed_execution_required', 'Use the connected assistant run_ability tool.'); }
@@ -405,6 +410,9 @@ final class Cli
             if ($out['state'] !== 'succeeded') { return $out; }
             $data = $out['result'];
             if ($plan['tool'] === 'get_site_overview') {
+                if (($plan['group'] === 'plugin' && !isset($data['plugins'])) || ($plan['group'] === 'theme' && !isset($data['active_theme']))) {
+                    return Operations::error('permission_denied');
+                }
                 if ($plan['group'] === 'theme') {
                     $items = [];
                     foreach (wp_get_themes() as $slug => $theme) {
@@ -434,6 +442,17 @@ final class Cli
         } catch (\Throwable $error) {
             return Operations::$mutation_started ? self::native_unknown() : Operations::error('command_unavailable', 'WordPress could not confirm this command. No successful action was recorded.');
         }
+    }
+
+    /** Raw fields require object edit access. Respect field owners even for unregistered keys with auth filters. */
+    private static function allows_meta(\WP_Post $post, string $key, string $capability = 'edit_post_meta'): bool
+    {
+        if (!$key || strlen($key) > 200 || Guard::private_key($key)) { return false; }
+        if (has_filter("auth_post_meta_{$key}_for_{$post->post_type}") || has_filter("auth_post_meta_{$key}")
+            || registered_meta_key_exists('post', $key, $post->post_type) || registered_meta_key_exists('post', $key)) {
+            return current_user_can($capability, $post->ID, $key);
+        }
+        return current_user_can('edit_post', $post->ID);
     }
 
     private static function native(array $args, bool $preview): array
@@ -502,7 +521,10 @@ final class Cli
         }
         if (strpos($key, 'post ') === 0) {
             $post_id = $id($p[0]); $post = get_post($post_id);
-            if (!$post || !current_user_can(strpos($key, 'get') !== false || strpos($key, 'list') !== false ? 'read_post' : 'edit_post', $post_id)) { return Operations::error('permission_denied'); }
+            if (!$post || !current_user_can('edit_post', $post_id)
+                || (in_array($key, ['post meta get', 'post meta list'], true) && !Operations::can_read_post($post))) {
+                return Operations::error('permission_denied');
+            }
             if ($key === 'post delete') {
                 if (!current_user_can('delete_post', $post_id)) { return Operations::error('permission_denied'); }
                 if (!in_array($post->post_type, ['post', 'page'], true)) { return Operations::unsupported_post_type($post->post_type); }
@@ -517,17 +539,18 @@ final class Cli
                 if ($verb === 'list') {
                     $items = []; $keys = isset($f['keys']) ? explode(',', $f['keys']) : array_keys(get_post_meta($post_id));
                     // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key, WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- These are response field labels, not WP_Query arguments.
-                    foreach ($keys as $name) { if (!Guard::private_key($name)) { $items[] = ['post_id' => $post_id, 'meta_key' => $name, 'meta_value' => get_post_meta($post_id, $name, false)]; } }
+                    foreach ($keys as $name) {
+                        if (self::allows_meta($post, $name)) {
+                            $items[] = ['post_id' => $post_id, 'meta_key' => $name, 'meta_value' => get_post_meta($post_id, $name, false)];
+                        }
+                    }
                     return $ok(['items' => $items]);
                 }
                 if ($meta === '' || strlen($meta) > 200) { throw new CliRefusal('invalid_metadata_key', 'Invalid metadata key.'); }
+                $capability = $verb === 'delete' ? 'delete_post_meta' : ($verb === 'add' ? 'add_post_meta' : 'edit_post_meta');
+                if (!self::allows_meta($post, $meta, $capability)) { return Operations::error('permission_denied'); }
                 if ($verb === 'get') { return $ok(['id' => $post_id, 'key' => $meta, 'value' => get_post_meta($post_id, $meta, true)]); }
                 if ($meta[0] === '_' && empty($f['force'])) { throw new CliRefusal('protected_metadata_key', 'Use the native plugin action for protected metadata, or explicitly pass --force for this metadata key.'); }
-                // A registered plugin field may impose stricter authorization than editing its parent post.
-                // Explicit --force acknowledges an underscore key; it never overrides the owning plugin's rules.
-                $registered = array_merge(get_registered_meta_keys('post'), get_registered_meta_keys('post', $post->post_type));
-                $capability = $verb === 'delete' ? 'delete_post_meta' : ($verb === 'add' ? 'add_post_meta' : 'edit_post_meta');
-                if (isset($registered[$meta]) && !current_user_can($capability, $post_id, $meta)) { return Operations::error('permission_denied'); }
                 if ($verb === 'delete' && (!metadata_exists('post', $post_id, $meta) || (count($p) === 3 && !in_array($p[2], get_post_meta($post_id, $meta, false), true)))) { return Operations::error('metadata_not_found'); }
                 if ($preview) { return $approval(); }
                 $value = $p[2] ?? '';
@@ -1283,8 +1306,11 @@ final class Cli
     {
         if ($table === 'options') { return !Guard::private_key($row['option_name']); }
         if (in_array($table, ['postmeta', 'commentmeta', 'usermeta'], true) && Guard::private_key($row['meta_key'])) { return false; }
-        if ($table === 'posts') { return current_user_can('read_post', (int) $row['ID']); }
-        if ($table === 'postmeta') { return current_user_can('read_post', (int) $row['post_id']); }
+        if ($table === 'posts' || $table === 'postmeta') {
+            $id = (int) ($table === 'posts' ? $row['ID'] : $row['post_id']);
+            $post = $id > 0 ? get_post($id) : null;
+            return $post && Operations::can_read_post($post) && ($table === 'posts' || self::allows_meta($post, $row['meta_key']));
+        }
         if ($table === 'comments') { return $row['comment_approved'] === '1' || current_user_can('edit_comment', (int) $row['comment_ID']); }
         if ($table === 'commentmeta') { return current_user_can('edit_comment', (int) $row['comment_id']); }
         if ($table === 'users' || $table === 'usermeta') { $id = (int) ($row['ID'] ?? $row['user_id']); return current_user_can('list_users') && (!is_multisite() || current_user_can('manage_network_users') || is_user_member_of_blog($id)); }

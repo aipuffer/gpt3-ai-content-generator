@@ -221,7 +221,10 @@ export function applyCloudConnectionResponse(response, action, root = null) {
     window.aipkit_updateModelRegistryStates?.(response.provider_states);
     for (const { section, nextSection, focus } of replacements) {
         section.replaceWith(nextSection);
-        if (focus) nextSection.querySelector(`[name="cloud_action"][value="${action === 'sync' ? 'sync' : response.connected ? 'disconnect' : 'connect'}"]`)?.focus({ preventScroll: true });
+        if (focus) {
+            const target = ['sync', 'verify', 'check_email'].includes(action) ? action : response.connected ? 'disconnect' : 'connect';
+            nextSection.querySelector(`[name="cloud_action"][value="${target}"]`)?.focus({ preventScroll: true });
+        }
     }
     window.aipkit_initAiProviderCards?.();
     window.dispatchEvent(new CustomEvent('aipkit:model-sync-complete', {
@@ -306,7 +309,10 @@ export function bindCloudConnection(root) {
             });
         });
     };
+    // Usage can mount the Settings sheet outside its own container.
+    const origin = document.getElementById('aipkit_stats_container') ? 'usage' : 'settings';
     const accountEmail = bindAccountEmail(root, {
+        origin,
         onEdit: updateConsent,
         busy: async (button, work) => {
             const section = button.closest('.aipkit_cloud_connection');
@@ -324,9 +330,9 @@ export function bindCloudConnection(root) {
                 button.classList.remove('aipkit_loading');
             }
         },
-        refresh: async () => {
+        refresh: async ({ verifyEmail = false } = {}) => {
             const nonce = root.querySelector('#aipkit_cloud_connection [name="_wpnonce"]')?.value;
-            const response = await window.aipkit_apiRequest('aipkit_cloud_connection', { _wpnonce: nonce, cloud_action: 'view' });
+            const response = await window.aipkit_apiRequest('aipkit_cloud_connection', { _wpnonce: nonce, cloud_action: verifyEmail ? 'verify' : 'view' });
             applyCloudConnectionResponse(response, 'email', root);
             return response;
         },
@@ -340,9 +346,20 @@ export function bindCloudConnection(root) {
         const form = event.target.closest('form');
         if (form.elements.cloud_marketing) form.elements.cloud_marketing.checked = false;
         const check = form.querySelector('[value="check_email"]');
-        if (check) check.hidden = true;
         const connect = form.querySelector('[name="cloud_action"][value="connect"]');
-        if (connect) connect.firstChild.textContent = __('Connect', 'gpt3-ai-content-generator');
+        if (!connect) return;
+        if (check) {
+            const changed = event.target.value.trim().toLowerCase() !== event.target.defaultValue.trim().toLowerCase();
+            check.hidden = changed;
+            // Enter in the email field submits the first submit button, even when it is hidden.
+            check.type = changed ? 'button' : 'submit';
+            form.querySelector('.aipkit_cloud_notice--info').hidden = changed;
+            connect.classList.toggle('aipkit-setup__btn', changed);
+            connect.classList.toggle('aipkit-setup__link', !changed);
+            connect.textContent = changed ? __('Connect', 'gpt3-ai-content-generator') : __('Resend email', 'gpt3-ai-content-generator');
+        } else {
+            connect.firstChild.textContent = __('Connect', 'gpt3-ai-content-generator');
+        }
     });
 
     async function update(action, form, button) {
@@ -355,6 +372,7 @@ export function bindCloudConnection(root) {
             cloud_consent: form.elements.cloud_consent?.checked ? 'yes' : '',
             cloud_marketing: form.elements.cloud_marketing?.checked ? 'yes' : '',
         };
+        if (action === 'connect' || action === 'check_email') fields.cloud_origin = origin;
         const finishChange = action === 'checkout' ? () => {} : beginCloudConnectionChange();
         const checkoutWindow = action === 'checkout' ? window.open('', '_blank') : null;
         if (checkoutWindow) checkoutWindow.opener = null;
@@ -393,6 +411,11 @@ export function bindCloudConnection(root) {
                 return;
             }
             applyCloudConnectionResponse(response, action, root);
+            // A pending reply replaces the form. Keep this submission's consent only for the same address.
+            if (!response.connected && fields.cloud_consent === 'yes' && fields.cloud_email) {
+                const pending = root.querySelector('.aipkit_cloud_connect [value="check_email"]')?.form;
+                if (pending?.elements.cloud_email?.value === fields.cloud_email.trim()) pending.elements.cloud_consent.checked = true;
+            }
         } catch (error) {
             reportConnectionDiagnostic(error.data);
             checkoutWindow?.close();
@@ -434,19 +457,44 @@ export function bindCloudConnection(root) {
     return accountEmail;
 }
 
-/**
- * Back from Freemius's email confirmation, routed here (marker `aipkit_email_return=1`) because its Account page
- * doesn't exist while the SDK is anonymous: run the existing nonce-protected "I've verified my email" action once,
- * which asks Cloud for a fresh, uncached verification status (status(true)). The marker is removed first, so a reload
- * never repeats it. The page's own load refresh is cached and isn't enough on its own.
- */
-function checkEmailOnReturn(root) {
+/** Keep the normal verification controls available. A separate approval nonce resumes an existing user's install. */
+async function checkEmailOnReturn(root) {
     const url = new URL(window.location.href);
-    if (url.searchParams.get('aipkit_email_return') !== '1') return;
+    const marker = url.searchParams.get('aipkit_email_return');
+    if (!marker || marker === '0' || !window.aipkit_dashboard?.cloudNonce) return;
     url.searchParams.delete('aipkit_email_return');
     window.history.replaceState(window.history.state, '', url.toString());
-    const verify = root?.querySelector('#aipkit_cloud_connection .aipkit_cloud_email_recovery button[name="cloud_action"][value="verify"]');
-    if (verify?.form) verify.form.requestSubmit(verify);
+    const settings = root.id === 'aipkit_settings_container';
+    const opener = root.querySelector('[data-aipkit-cloud-open="credits"]');
+    if (marker === '1') {
+        if (settings) window.requestAnimationFrame(() => { if (opener?.isConnected) opener.click(); });
+        const verify = root.querySelector('.aipkit_cloud_email_recovery button[value="verify"]');
+        if (verify?.form) verify.form.requestSubmit(verify);
+        else publishCloudConnectionChange(); // The SDK already synced the verified account.
+        return;
+    }
+    if (!opener || !/^[a-z0-9]{10}$/i.test(marker)) return;
+    const finish = beginCloudConnectionChange();
+    const label = opener.querySelector('.aipkit_settings_provider_card_connect') || opener;
+    const previous = [...label.childNodes];
+    label.textContent = __('Connecting…', 'gpt3-ai-content-generator');
+    opener.disabled = true;
+    opener.setAttribute('aria-busy', 'true');
+    let connected = false;
+    try {
+        const response = await window.aipkit_apiRequest('aipkit_cloud_connection', {
+            _wpnonce: window.aipkit_dashboard.cloudNonce, cloud_action: 'resume', approval: marker,
+        });
+        applyCloudConnectionResponse(response, 'resume', root);
+        connected = response.connected;
+    } catch (_) { /* Reopen the manual connection form below. */ }
+    finally {
+        label.replaceChildren(...previous);
+        opener.disabled = false;
+        opener.removeAttribute('aria-busy');
+        finish();
+        if ((settings || !connected) && opener.isConnected) opener.click();
+    }
 }
 
 window.aipkit_initCloudConnection = () => bindCloudConnection(document.getElementById('aipkit_settings_container'));

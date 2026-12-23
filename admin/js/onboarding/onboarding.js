@@ -636,12 +636,13 @@ if (root) {
         editor.dataset.ownershipSecurity = data.emailUpdate?.ownershipSecurity || '';
         editor.dataset.pendingEmail = data.emailUpdate?.pendingEmail || '';
         editor.dataset.emailModule = data.emailUpdate?.moduleId || '';
-        root.dataset.resendEmailUrl = data.resendEmailUrl || '';
         $('[data-cloud-message]').textContent = data.message || '';
         $('[data-cloud-message]').hidden = !data.message || data.pendingEmail === true;
         // Check your inbox: the address, whether a resend exists for this account, and a fresh start once confirmed.
         $('[data-inbox-email]').textContent = data.email || '';
-        $('[data-action="inbox-resend"]').hidden = data.connected === true && !data.resendEmailUrl;
+        const resend = $('[data-action="inbox-resend"]');
+        resend.dataset.security = data.resendNonce || '';
+        resend.hidden = data.connected === true && !data.resendNonce;
         if (!data.pendingEmail) { inboxNote(''); root.dataset.inboxEditing = 'false'; }
         $('[data-action="retry-cloud"]').hidden = !data.retry;
         if (!data.connected && state.chatModel.startsWith('AIPufferCloud:')) {
@@ -1622,16 +1623,16 @@ if (root) {
             if (!$('[data-cloud-email-field]').hidden && !field('cloud_email').reportValidity()) return;
             return busy(button, () => connectCloud({ signup: true }));
         },
-        // Check your inbox: each button reuses what the account already has, so nothing new talks to Cloud or Freemius.
+        // Pending activation uses SDK signup. A connected account has a separate, owner-bound resend.
         'inbox-confirm': (button) => busy(button, checkEmailConfirmation),
         'inbox-resend': (button) => {
             inboxNote('');
-            if (root.dataset.cloud === 'connected' && root.dataset.resendEmailUrl) {
-                return accountEmail.resendEmail(button, $('[data-inbox-note]'), root.dataset.resendEmailUrl);
+            if (root.dataset.cloud === 'connected') {
+                return accountEmail.resendEmail(button, $('[data-inbox-note]'), button.dataset.security);
             }
             return busy(button, async () => {
                 try { if (!(await connectCloud()).pendingEmail) return; } catch (error) { inboxNote(error.message, 'bad'); return; }
-                inboxNote(sprintf(__('Sent again to %s.', 'gpt3-ai-content-generator'), $('[data-inbox-email]').textContent), 'ok');
+                inboxNote(__('Confirmation requested. Check your inbox.', 'gpt3-ai-content-generator'), 'ok');
             });
         },
         'inbox-change': async (button) => {
@@ -1930,5 +1931,12 @@ if (root) {
     });
     window.addEventListener('pagehide', () => { pageGone = true; cancelKeyCheck(); stopPreparation?.(); clearTimeout(introTimer); cancelLaunch(); clearSetupCopies(); pauseWebsiteVerification(); watchAssistantLink(null); });
     window.addEventListener('pageshow', () => { pageGone = navigating = false; renderPower(); if (state.step === 'try-chat') scheduleChatIntro(); });
+    // The SDK may have verified before this tab loaded, without a JS write to notify the original tab.
+    if (window.location.search?.includes('aipkit_email_return=1')) {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('aipkit_email_return');
+        window.history.replaceState(window.history.state, '', url.toString());
+        if (root.dataset.cloudPending !== 'true') publishCloudConnectionChange();
+    }
     if (state.step === 'connect') void resumeConnection(false);
 }

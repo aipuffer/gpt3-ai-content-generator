@@ -75,18 +75,23 @@ final class Onboarding
     /** Let the SDK finish validating the email callback before returning an unfinished setup to AI connection. */
     public static function return_from_account_change(): void
     {
-        if (!AIPKit_Role_Manager::user_can_manage_settings() || wp_doing_ajax()
-            || (self::state()['status'] ?? '') !== 'pending' || empty(self::state()['goals'])) { return; }
+        if (!AIPKit_Role_Manager::user_can_manage_settings() || wp_doing_ajax()) { return; }
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Routing only, after the SDK handles the account action.
         $action = sanitize_key(wp_unslash($_GET['fs_action'] ?? ''));
+        $return = $action === 'sync_user' ? Connection::verification_return_url() : '';
+        if ($return !== '') {
+            wp_safe_redirect($return);
+            exit;
+        }
+        if ((self::state()['status'] ?? '') !== 'pending' || empty(self::state()['goals'])) { return; }
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Routing only, after the SDK handles the account action.
         $state = sanitize_key(wp_unslash($_GET['state'] ?? ''));
-        // A resend must render the SDK's response so the caller can confirm success. Only confirmation returns here.
         if ($action !== 'sync_user'
             && ($action !== 'change_owner' || !in_array($state, ['owner_confirmed', 'candidate_confirmed'], true))) { return; }
         // This is an informational hint, not proof of a completed transfer.
         $pending = $action === 'change_owner' && $state === 'owner_confirmed';
-        wp_safe_redirect(($pending ? add_query_arg('aipkit_account_change', 'pending', self::url()) : self::url()) . '#connect');
+        $url = $action === 'sync_user' ? add_query_arg('aipkit_email_return', '1', self::url()) : self::url();
+        wp_safe_redirect(($pending ? add_query_arg('aipkit_account_change', 'pending', $url) : $url) . '#connect');
         exit;
     }
 
@@ -374,7 +379,7 @@ final class Onboarding
         $message = '';
         if ($pending) {
             /* translators: %s: email address awaiting confirmation. */
-            $message = sprintf(__('Open the confirmation link sent to %s, then return here. Your place is saved.', 'gpt3-ai-content-generator'), $display['email']);
+            $message = sprintf(__('Check %s for a confirmation link, then return here. Your place is saved.', 'gpt3-ai-content-generator'), $display['email']);
         } elseif ($connected) {
             if (!$credits_ready || !is_array($credits)) {
                 $message = Connection::verification_message('balance_unavailable');
@@ -404,7 +409,7 @@ final class Onboarding
                 $connected && !$pending ? (\WPAICG\Mcp\Settings::usage_data()['monthly_allowance'] ?? null) : null,
                 !$connected || $pending
             ),
-            'resendEmailUrl' => (string) ($display['resend_email_url'] ?? ''), 'ready' => $ready, 'message' => $message,
+            'resendNonce' => (string) ($display['resend_nonce'] ?? ''), 'ready' => $ready, 'message' => $message,
             'retry' => $connected && ($display['email_verified'] === null || (!$ready && (!$credits_ready || !is_array($credits) || $display['email_verified'] === true || $has_credits))),
         ];
     }

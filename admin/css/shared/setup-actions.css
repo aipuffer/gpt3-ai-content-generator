@@ -1,0 +1,90 @@
+/* Onboarding and the verification controls in Settings and Usage share one action style. */
+.aipkit-setup, .aipkit_verify_actions {
+    --setup-meta: 13px;
+    --setup-pill: 999px;
+    --setup-ease: cubic-bezier(.4, 0, .2, 1);
+    --setup-speed: 150ms;
+    --setup-busy-delay: 220ms;
+    --setup-state: var(--setup-speed) var(--setup-ease);
+    --setup-fade: opacity var(--setup-state), scale 175ms cubic-bezier(.23, 1, .32, 1);
+    --aipkit-setup-accent: #3f5fe8;
+    --aipkit-setup-accent-dark: #3450d1;
+    --aipkit-setup-text: #18202e;
+    --aipkit-setup-muted: #536174;
+}
+.aipkit_verify_actions {
+    display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; margin: 0;
+}
+.aipkit_verify_actions button[hidden] { display: none; }
+.aipkit_verify_actions button:focus-visible {
+    outline: 2px solid var(--aipkit-setup-accent); outline-offset: 3px; box-shadow: none;
+}
+.aipkit_verify_actions .aipkit-setup__link { min-height: 44px; }
+.aipkit_verify_actions .aipkit-setup__link:disabled:not([aria-busy="true"]) { cursor: not-allowed; opacity: .7; }
+.aipkit_verify_actions button {
+    box-sizing: border-box; margin: 0; transition: background-color var(--setup-state),
+        border-color var(--setup-state), color var(--setup-state), transform var(--setup-state);
+}
+
+/* The same action styles apply to links and buttons on every step. */
+.aipkit-setup__btn, .aipkit-setup__pick {
+    position: relative;
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    min-height: 44px; max-width: 100%; padding: 8px 22px; border-radius: var(--setup-pill);
+    border: 1px solid transparent; box-shadow: none; text-align: center;
+    font-family: inherit; font-size: 15px; font-weight: 600; line-height: 1.2; cursor: pointer; text-decoration: none;
+}
+:is(.aipkit-setup, .aipkit_verify_actions) .aipkit-setup__btn:not(.aipkit-setup__btn--ghost) {
+    background-color: var(--aipkit-setup-accent); border-color: var(--aipkit-setup-accent); color: #fff; --setup-ring: #fff;
+}
+:is(.aipkit-setup, .aipkit_verify_actions) :is(.aipkit-setup__btn--ghost, .aipkit-setup__pick) {
+    background-color: #fff; border-color: #b6c5f4; color: var(--aipkit-setup-accent-dark);
+}
+:is(.aipkit-setup, .aipkit_verify_actions) :is(.aipkit-setup__btn, .aipkit-setup__pick):disabled:not([aria-busy="true"]) {
+    background-color: #e8ecf3; border-color: #e8ecf3; color: #56637a; cursor: not-allowed;
+}
+.aipkit-setup a.aipkit-setup__btn:focus { border-radius: var(--setup-pill); box-shadow: none; text-decoration: none; }
+.aipkit-setup__btn svg { flex: none; }
+@keyframes aipkit-setup-spin { to { transform: rotate(360deg); } }
+.aipkit-setup__link, .aipkit-setup [data-cloud-manage-email] {
+    background: none; border: 0; padding: 0; color: var(--aipkit-setup-muted); font-family: inherit;
+    font-size: var(--setup-meta); font-weight: 500; cursor: pointer; text-decoration: underline; text-underline-offset: 3px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+    :is(.aipkit-setup, .aipkit_verify_actions) .aipkit-setup__btn:not(.aipkit-setup__btn--ghost, :disabled, [aria-busy="true"]):hover {
+        background-color: var(--aipkit-setup-accent-dark); border-color: var(--aipkit-setup-accent-dark);
+    }
+    .aipkit_verify_actions .aipkit-setup__link:enabled:hover { color: var(--aipkit-setup-text); }
+}
+:is(.aipkit-setup, .aipkit_verify_actions) .aipkit-setup__btn:not(.aipkit-setup__btn--ghost, :disabled, [aria-busy="true"]):active {
+    background-color: #293fb6; border-color: #293fb6;
+}
+@media (prefers-reduced-motion: no-preference) {
+    :is(.aipkit-setup, .aipkit_verify_actions) :is(.aipkit-setup__btn, .aipkit-setup__pick):not(:disabled, :focus-visible, [aria-busy="true"]):active {
+        transform: scale(.97); transition-duration: 100ms;
+    }
+}
+/* Keep the original label in flow and accessible. Short requests never reach the crossfade. */
+:is(.aipkit-setup, .aipkit_verify_actions) .aipkit-setup__link { position: relative; --setup-ring-size: 16px; }
+:is(.aipkit-setup, .aipkit_verify_actions) :is(.aipkit-setup__btn, .aipkit-setup__link)::after {
+    content: ""; position: absolute; inset: 0; margin: auto; pointer-events: none;
+    width: var(--setup-ring-size, 19px); height: var(--setup-ring-size, 19px);
+    background: var(--setup-ring, var(--aipkit-setup-accent));
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='black' stroke-width='2.25'%3E%3Ccircle cx='10' cy='10' r='8.3' stroke-opacity='.26'/%3E%3Cpath d='M10 1.7a8.3 8.3 0 0 1 8.07 10.23' stroke-linecap='round'/%3E%3C/svg%3E") center / contain no-repeat;
+    opacity: 0; scale: var(--setup-ring-start, .74); transition: var(--setup-fade);
+}
+/* Assistant launches report progress in the last instruction. Keep their labels and logos visible. */
+:is(.aipkit-setup, .aipkit_verify_actions) :is(button, a)[aria-busy="true"]:where(:not(.aipkit_chat_container *, [data-action="assistant-add"])) {
+    color: transparent !important; cursor: progress;
+    transition: background-color var(--setup-state), border-color var(--setup-state), transform var(--setup-state),
+        color 105ms var(--setup-ease) var(--setup-busy-delay);
+}
+:is(.aipkit-setup, .aipkit_verify_actions) :is(button, a)[aria-busy="true"]:where(:not(.aipkit_chat_container *, [data-action="assistant-add"]))::after {
+    opacity: 1; scale: 1; transition-delay: calc(var(--setup-busy-delay) + 55ms);
+    animation: aipkit-setup-spin .78s linear var(--setup-busy-delay) infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+    :is(.aipkit-setup, .aipkit_verify_actions) { --setup-ring-start: 1; }
+    :is(.aipkit-setup, .aipkit_verify_actions) :is(button, a)[aria-busy="true"]:where(:not(.aipkit_chat_container *, [data-action="assistant-add"]))::after { animation: none; }
+}

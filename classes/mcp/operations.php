@@ -177,24 +177,24 @@ final class Operations
 
     public static function site_overview(object $args, array $grant = []): array
     {
-        $theme = wp_get_theme();
-        $parent = $theme->parent();
         $user = wp_get_current_user();
         // Describe WordPress permissions, not a promise that MCP exposes every action those permissions allow.
         $capabilities = [];
         foreach (['read', 'edit_posts', 'publish_posts', 'delete_posts', 'edit_pages', 'publish_pages', 'delete_pages',
-            'upload_files', 'manage_categories', 'manage_options', 'edit_theme_options', 'activate_plugins',
+            'upload_files', 'manage_categories', 'manage_options', 'edit_theme_options', 'activate_plugins', 'switch_themes',
             'manage_woocommerce', 'edit_products', 'publish_products', 'delete_products'] as $capability) {
             $capabilities[$capability] = current_user_can($capability);
         }
+        $theme = $capabilities['switch_themes'] ? wp_get_theme() : null;
+        $parent = $theme ? $theme->parent() : null;
         return self::ok(['title' => get_bloginfo('name'), 'address' => home_url(),
             'wordpress_version' => get_bloginfo('version'), 'language' => get_bloginfo('language'),
             'php_version' => PHP_VERSION, 'plugin_version' => defined('WPAICG_VERSION') ? WPAICG_VERSION : '',
-            'active_theme' => ['name' => sanitize_text_field($theme->get('Name')), 'stylesheet' => $theme->get_stylesheet(),
+            'active_theme' => $theme ? ['name' => sanitize_text_field($theme->get('Name')), 'stylesheet' => $theme->get_stylesheet(),
                 'version' => sanitize_text_field($theme->get('Version')), 'is_block_theme' => $theme->is_block_theme(),
                 'parent' => $parent ? ['name' => sanitize_text_field($parent->get('Name')), 'stylesheet' => $parent->get_stylesheet(),
-                    'version' => sanitize_text_field($parent->get('Version'))] : null],
-            'plugins' => self::site_plugins(),
+                    'version' => sanitize_text_field($parent->get('Version'))] : null] : null,
+            'plugins' => $capabilities['activate_plugins'] ? self::site_plugins() : null,
             'connected_user' => ['login' => $user->user_login, 'roles' => array_values($user->roles), 'capabilities' => $capabilities],
             'features' => ['abilities_api' => Engines::abilities_available(), 'rest_api' => true],
             'safety_level' => Registry::level_label((string) ($grant['access_level'] ?? '')),
@@ -222,6 +222,13 @@ final class Operations
         return $plugins;
     }
 
+    /** WordPress read_post alone does not check a published post's password. */
+    public static function can_read_post(\WP_Post $post): bool
+    {
+        return current_user_can('read_post', $post->ID)
+            && (!post_password_required($post) || current_user_can('edit_post', $post->ID));
+    }
+
     public static function search_content(object $args): array
     {
         if (!in_array($args->post_type ?? 'post', ['post', 'page'], true)) {
@@ -240,7 +247,7 @@ final class Operations
             'perm' => 'readable', 'orderby' => ['modified' => 'DESC', 'ID' => 'DESC']]);
         $items = [];
         foreach ($query->posts as $post) {
-            if (current_user_can('read_post', $post->ID)) { $items[] = self::item($post); }
+            if (self::can_read_post($post)) { $items[] = self::item($post); }
         }
         // Do not leak inaccessible counts from WordPress's broader SQL result.
         return self::ok(['items' => $items, 'page' => $page, 'has_more' => $page < (int) $query->max_num_pages]);
@@ -403,7 +410,7 @@ final class Operations
     {
         if (!is_int($args->id ?? null) || $args->id < 1) { return self::error('invalid_input'); }
         $post = get_post($args->id);
-        if (!$post || !current_user_can('read_post', $post->ID)) { return self::error('permission_denied'); }
+        if (!$post || !self::can_read_post($post)) { return self::error('permission_denied'); }
         if (!in_array($post->post_type, ['post', 'page'], true)) { return self::unsupported_post_type($post->post_type); }
         if (!is_int($args->offset ?? 0) || ($args->offset ?? 0) < 0) { return self::error('invalid_input'); }
         $offset = $args->offset ?? 0;

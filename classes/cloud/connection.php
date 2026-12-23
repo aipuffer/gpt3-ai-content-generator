@@ -369,6 +369,14 @@ final class Connection
             // This hook signals an actual SDK account connection. An unbound old token cannot establish continuity.
             if (!empty($state['token']) && (!isset($state['identity']) || ($identity !== null && $state['identity'] !== $identity))) { self::forget_changed_account($state['token']); }
         } catch (\Throwable $error) { /* An unreadable connection already fails closed. */ }
+        // Freemius has just installed the approved account. Let it finish before returning to our panel.
+        if (is_admin() && !wp_doing_ajax() && !is_network_admin() && self::allowed()) {
+            $approval = self::approved_registration();
+            if ($approval) {
+                $url = self::email_url($approval['origin'], wp_create_nonce($approval['action']));
+                wpaicg_gacg_fs()->add_filter('after_connect_url', static function () use ($url) { return $url; });
+            }
+        }
     }
 
     /** Refresh once after a verified Freemius account sync, not during ordinary page loads. */
@@ -690,33 +698,12 @@ final class Connection
         if (!check_ajax_referer($scope, 'security', false) || strcasecmp($email, $user->email) === 0) {
             wp_send_json_error(['code' => 'stale_account'], 409);
         }
-        // The SDK returns null for an empty HTTP response. Accept it only with a verified successful response for this request.
-        $empty_success = false;
-        $observe_response = static function ($response, $context, $transport, $args, $url) use (&$empty_success, $user): void {
-            if ($context !== 'response' || strtoupper($args['method'] ?? '') !== 'PUT'
-                || wp_parse_url($url, PHP_URL_HOST) !== 'api.freemius.com'
-                || !preg_match('~/users/' . (int) $user->id . '\\.json$~', (string) wp_parse_url($url, PHP_URL_PATH))) { return; }
-            $empty_success = !is_wp_error($response) && wp_remote_retrieve_response_code($response) === 200
-                && wp_remote_retrieve_body($response) === '';
-        };
-        add_action('http_api_debug', $observe_response, PHP_INT_MAX, 5);
-        // Same API and arguments as Freemius::init_change_owner; Freemius retains both approval gates.
-        try {
-            // The SDK's site-only getter is private. This public accessor uses site scope after the registration guard above.
-            $result = $fs->get_api_site_or_plugin_scope()->call('/users/' . (int) $user->id . '.json', 'put', [
-                'email' => $email,
-                'transfer_type' => $type,
-                'install_ids' => (string) $site->id,
-                'after_confirm_url' => $fs->get_account_url('change_owner', [], false),
-            ]);
-        } catch (\Throwable $error) {
-            // The request may have reached Freemius. Never claim success or retry it automatically.
-            wp_send_json_error(['code' => 'ownership_request_unconfirmed'], 502);
-        } finally {
-            remove_action('http_api_debug', $observe_response, PHP_INT_MAX);
-        }
-        // A missing response without the successful HTTP receipt remains unconfirmed; never retry it automatically.
-        if (is_wp_error($result) || ($result !== true && !is_object($result) && !($result === null && $empty_success)) || \FS_Api::is_api_error($result)) {
+        if (!self::put_user($fs, $site, '/users/' . (int) $user->id . '.json', [
+            'email' => $email,
+            'transfer_type' => $type,
+            'install_ids' => (string) $site->id,
+            'after_confirm_url' => $fs->get_account_url('change_owner', [], false),
+        ])) {
             wp_send_json_error(['code' => 'ownership_request_unconfirmed'], 502);
         }
         // A reminder only. The SDK's confirmed account is the sole source of ownership.
@@ -724,9 +711,104 @@ final class Connection
         wp_send_json_success(['status' => 'confirmation_requested']);
     }
 
+    /** Freemius returns null on empty success. Require an HTTP receipt for this exact operation. */
+    private static function put_user($fs, $site, string $path, array $params): bool
+    {
+        $empty_success = false;
+        $observe = static function ($response, $context, $transport, $args, $url) use (&$empty_success, $path, $site): void {
+            $suffix = '/installs/' . $site->id . $path;
+            if ($context !== 'response' || strtoupper($args['method'] ?? '') !== 'PUT'
+                || wp_parse_url($url, PHP_URL_HOST) !== 'api.freemius.com'
+                || substr((string) wp_parse_url($url, PHP_URL_PATH), -strlen($suffix)) !== $suffix) { return; }
+            $empty_success = !is_wp_error($response) && wp_remote_retrieve_response_code($response) === 200
+                && wp_remote_retrieve_body($response) === '';
+        };
+        add_action('http_api_debug', $observe, PHP_INT_MAX, 5);
+        try {
+            // During the first request the SDK may still cache anonymous mode. Never use plugin scope for a site action.
+            $api = $fs->is_registered() ? $fs->get_api_site_or_plugin_scope()
+                : \FS_Api::instance($fs->get_id(), 'install', $site->id, $site->public_key, !$fs->is_live(),
+                    $site->secret_key, $fs->get_sdk_version(), $fs::get_unfiltered_site_url());
+            $result = $api->call($path, 'put', $params);
+            return !is_wp_error($result) && ($result === true || is_object($result) || ($result === null && $empty_success))
+                && !\FS_Api::is_api_error($result);
+        } catch (\Throwable $error) {
+            return false;
+        } finally {
+            remove_action('http_api_debug', $observe, PHP_INT_MAX);
+        }
+    }
+
+    /** The connection lease serializes requests across admin tabs. Reads never enter this path. */
+    private static function verification_request(string $kind, string $nonce = '', string $origin = 'settings'): string
+    {
+        $fs = wpaicg_gacg_fs();
+        $state = self::connected_state();
+        $site = $fs->get_site();
+        $user = $fs->get_user();
+        if (empty($state['token']) || empty($user->email) || empty($state['identity'])
+            || self::freemius_identity() !== $state['identity'] || strcasecmp($state['email'], $user->email) !== 0) { return 'stale_account'; }
+        $manual = $kind === 'resend';
+        if ($manual && !wp_verify_nonce($nonce, 'verify_' . self::ownership_scope($site, $user))) { return 'stale_account'; }
+        $key = hash('sha256', $site->id . ':' . $user->id . ':' . strtolower($user->email));
+        $last = get_transient('aipkit_verification_request');
+        if (($last['key'] ?? '') === $key && (!$manual || $last['at'] > time() - 60)) { return 'registration_wait'; }
+        if ($manual) {
+            // The link may have been confirmed, or ownership changed, in a different tab.
+            $current = $fs->get_api_user_scope()->call('?plugin_id=' . self::PRODUCT . '&fields=id,email,is_verified', 'get');
+            if ((string) ($current->id ?? '') !== (string) $user->id || strcasecmp($current->email ?? '', $user->email) !== 0) { return 'stale_account'; }
+            if (($current->is_verified ?? null) === true) { return 'verified'; }
+            if (($current->is_verified ?? null) !== false) { return 'verification_unconfirmed'; }
+        }
+        // Reserve before sending. Even a timeout can mean Freemius has accepted the email.
+        set_transient('aipkit_verification_request', ['key' => $key, 'at' => time(), 'origin' => $origin, 'admin' => get_current_user_id()], DAY_IN_SECONDS);
+        $ok = $kind === 'registration' || self::put_user($fs, $site, '/users/' . (int) $user->id . '/verify.json', [
+            'after_email_confirm_url' => $fs->get_account_url('sync_user', [], false),
+        ]);
+        try {
+            self::post('/api/cloud', ['operation' => 'verification_request', 'site' => $state['site'],
+                'requestId' => wp_generate_uuid4(), 'kind' => $kind, 'outcome' => $ok ? 'requested' : 'unconfirmed'],
+                ['Authorization' => 'Bearer ' . $state['token']], 2);
+        } catch (\Throwable $error) { /* Reporting cannot change the request outcome or trigger another email. */ }
+        return $ok ? 'verification_requested' : 'verification_unconfirmed';
+    }
+
     public static function account_url(): string
     {
         return admin_url('admin.php?page=wpaicg&aipkit_module=stats&aipkit_stats_tab=cloud');
+    }
+
+    private static function email_url(string $origin, string $marker = '1'): string
+    {
+        $url = $origin === 'usage' ? self::account_url() : admin_url('admin.php?page=wpaicg&aipkit_module=settings');
+        return add_query_arg('aipkit_email_return', $marker, $url);
+    }
+
+    /** Only an explicit, recent consent for this admin, site and email can resume an installation. */
+    private static function approved_registration(): ?array
+    {
+        $registration = get_option(self::REGISTRATION, []);
+        $return = $registration['return'] ?? [];
+        if (!in_array($return['origin'] ?? '', ['settings', 'usage'], true)
+            || ($return['admin'] ?? 0) !== get_current_user_id() || ($return['version'] ?? '') !== self::CONSENT_VERSION
+            || ($return['site'] ?? '') !== home_url() || ($return['at'] ?? 0) < time() - DAY_IN_SECONDS) { return null; }
+        $identity = self::freemius_identity();
+        $email = $registration['email'] ?? '';
+        if (!$identity || !$email || strcasecmp($email, wpaicg_gacg_fs()->get_user()->email ?? '') !== 0) { return null; }
+        return ['origin' => $return['origin'], 'action' => 'aipkit_resume_' . hash('sha256', serialize([$identity, $registration]))];
+    }
+
+    /** Route a verification callback only for the administrator and account that requested it. */
+    public static function verification_return_url(): string
+    {
+        $request = get_transient('aipkit_verification_request');
+        if (!in_array($request['origin'] ?? '', ['settings', 'usage'], true)
+            || ($request['admin'] ?? 0) !== get_current_user_id()) { return ''; }
+        $identity = self::freemius_identity();
+        if (!$identity) { return ''; }
+        $email = wpaicg_gacg_fs()->get_user()->email ?? '';
+        $key = hash('sha256', $identity['install'] . ':' . $identity['user'] . ':' . strtolower($email));
+        return $key === $request['key'] ? self::email_url($request['origin']) : '';
     }
 
     /**
@@ -745,8 +827,11 @@ final class Connection
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Routing only; no state changes here.
         $action = sanitize_key(wp_unslash($_GET['fs_action'] ?? ''));
         $setup = class_exists(\WPAICG\Admin\Onboarding::class) ? \WPAICG\Admin\Onboarding::state() : [];
-        if (($setup['status'] ?? '') === 'pending' && !empty($setup['goals']) && in_array($action, ['sync_user', 'verify_email'], true)) {
-            wp_safe_redirect(\WPAICG\Admin\Onboarding::url() . '#connect');
+        $return = $action === 'sync_user' ? self::verification_return_url() : '';
+        if ($return !== '') {
+            wp_safe_redirect($return);
+        } elseif (($setup['status'] ?? '') === 'pending' && !empty($setup['goals']) && in_array($action, ['sync_user', 'verify_email'], true)) {
+            wp_safe_redirect(add_query_arg('aipkit_email_return', '1', \WPAICG\Admin\Onboarding::url()) . '#connect');
         } else {
             wp_safe_redirect(add_query_arg('aipkit_email_return', in_array($action, ['sync_user', 'verify_email'], true) ? '1' : '0', self::account_url()));
         }
@@ -821,7 +906,7 @@ final class Connection
     /** Freemius state that decides which consent text and connect path apply. Never secrets. */
     private static function freemius_display(): array
     {
-        $display = ['registered' => false, 'confirm_email' => false, 'email' => (string) (get_option(self::REGISTRATION, [])['email'] ?? wp_get_current_user()->user_email), 'manage_email_url' => '', 'resend_email_url' => '', 'email_update' => null];
+        $display = ['registered' => false, 'confirm_email' => false, 'email' => (string) (get_option(self::REGISTRATION, [])['email'] ?? wp_get_current_user()->user_email), 'manage_email_url' => '', 'resend_nonce' => '', 'email_update' => null];
         try {
             $fs = wpaicg_gacg_fs();
             $display['registered'] = (bool) $fs->is_registered(true);
@@ -830,9 +915,11 @@ final class Connection
             if (is_object($user) && is_string($user->email ?? null) && $user->email !== '') { $display['email'] = $user->email; }
             if ($display['registered']) {
                 $display['manage_email_url'] = $fs->get_account_url();
-                $display['resend_email_url'] = $fs->get_account_url('verify_email');
+                $site = $fs->get_site();
+                if (!empty($user->email) && !empty($user->id) && !empty($site->id) && (string) $site->user_id === (string) $user->id) {
+                    $display['resend_nonce'] = wp_create_nonce('verify_' . self::ownership_scope($site, $user));
+                }
                 if ($fs->should_handle_user_change() && !empty($user->id) && !empty($user->email)) {
-                    $site = $fs->get_site();
                     if (!empty($site->id) && (string) $site->user_id === (string) $user->id) {
                         $scope = self::ownership_scope($site, $user);
                         $reminder = get_transient('aipkit_email_change_' . get_current_user_id());
@@ -947,26 +1034,26 @@ final class Connection
     }
 
     /** Shared verification controls for Settings and Usage. */
-    public static function email_recovery_html(): string
+    public static function email_recovery_html(string $message = ''): string
     {
         $display = self::display();
         if (!$display['connected'] || $display['email_verified'] === true || ($display['status'] ?? '') === 'unavailable') { return ''; }
         ob_start();
         ?>
-        <div class="aipkit_cloud_notice aipkit_cloud_notice--info aipkit_cloud_email_recovery">
+        <div class="aipkit_cloud_email_recovery">
             <p><?php echo esc_html($display['email_verified'] === false
                 /* translators: %s: Freemius account email address. */
                 ? sprintf(__('Verify %s to receive free monthly credits. Existing purchased credits remain available.', 'gpt3-ai-content-generator'), $display['email'])
                 : __('Email verification could not be confirmed. Check again to receive free monthly credits. Existing purchased credits remain available.', 'gpt3-ai-content-generator')); ?></p>
-            <form method="post" action="<?php echo esc_url(admin_url('admin-ajax.php')); ?>" class="aipkit_cloud_footer">
+            <form method="post" action="<?php echo esc_url(admin_url('admin-ajax.php')); ?>" class="aipkit_verify_actions">
                 <?php wp_nonce_field('aipkit_cloud_connection', '_wpnonce', false); ?>
                 <input type="hidden" name="action" value="aipkit_cloud_connection">
-                <button type="submit" class="aipkit_btn aipkit_cloud_btn" name="cloud_action" value="verify"><?php esc_html_e('I’ve verified my email', 'gpt3-ai-content-generator'); ?></button>
-                <?php if ($display['resend_email_url'] !== '') : ?>
-                    <button type="button" class="aipkit_btn aipkit_cloud_btn" data-cloud-resend data-url="<?php echo esc_url($display['resend_email_url']); ?>"><?php esc_html_e('Resend email', 'gpt3-ai-content-generator'); ?><span class="aipkit_spinner" aria-hidden="true"></span></button>
+                <button type="submit" class="aipkit-setup__btn" name="cloud_action" value="verify"><?php esc_html_e('I’ve verified my email', 'gpt3-ai-content-generator'); ?></button>
+                <?php if ($display['resend_nonce'] !== '') : ?>
+                    <button type="button" class="aipkit-setup__link" data-cloud-resend data-security="<?php echo esc_attr($display['resend_nonce']); ?>"><?php esc_html_e('Resend email', 'gpt3-ai-content-generator'); ?></button>
                 <?php endif; ?>
             </form>
-            <p data-cloud-resend-status role="status" aria-live="polite" hidden></p>
+            <p data-cloud-verification-status role="status" aria-live="polite" <?php echo $message === '' ? 'hidden' : ''; ?>><?php echo esc_html($message); ?></p>
         </div>
         <?php
         return (string) ob_get_clean();
@@ -1266,9 +1353,9 @@ final class Connection
     }
 
     /** Capability check is repeated here for every caller; HTTP also requires a nonce. */
-    public static function transition(string $action, bool $consent = false, bool $marketing = false, string $email = '', string $source = 'settings'): string
+    public static function transition(string $action, bool $consent = false, bool $marketing = false, string $email = '', string $source = 'settings', string $email_nonce = ''): string
     {
-        if (!self::allowed() || !in_array($action, ['connect', 'disconnect', 'sync', 'refresh', 'balance', 'verify', 'reset'], true)) {
+        if (!self::allowed() || !in_array($action, ['connect', 'resume', 'disconnect', 'sync', 'refresh', 'balance', 'verify', 'resend', 'reset'], true)) {
             return 'forbidden';
         }
         try { $owner = self::lock(); }
@@ -1282,14 +1369,21 @@ final class Connection
             return 'busy';
         }
         try {
-            if ($action === 'connect') {
+            if ($action === 'resume') {
+                $approval = self::approved_registration();
+                if (!$approval || !wp_verify_nonce($email_nonce, $approval['action'])) { return 'stale_account'; }
+                $source = $approval['origin'];
+                $consent = true;
+            }
+            if ($action === 'connect' || $action === 'resume') {
                 if (!$consent) { return 'unavailable'; }
-                return ConnectionDiagnostics::run(static function () use ($marketing, $email, $owner): string {
+                return ConnectionDiagnostics::run(static function () use ($marketing, $email, $owner, $source, $action): string {
                     $state = self::connected_state();
                     if (isset($state['token'])) { return 'unavailable'; }
-                    return self::connect($marketing, $email, $owner);
+                    return self::connect($marketing, $email, $owner, $source, $action === 'resume');
                 }, $source);
             }
+            if ($action === 'resend') { return self::verification_request('resend', $email_nonce, $source); }
             if ($action === 'reset') {
                 try { self::state(); }
                 catch (\Throwable $error) {
@@ -1393,29 +1487,44 @@ final class Connection
      * One click: prove this installation to Cloud with the Freemius install secret. Sites that are not
      * registered with Freemius are registered first (explicit consent, usage tracking off).
      */
-    private static function connect(bool $marketing, string $email, string $owner): string
+    private static function connect(bool $marketing, string $email, string $owner, string $source, bool $resume): string
     {
         if (function_exists('set_time_limit')) { @set_time_limit(120); } // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, Squiz.PHP.DiscouragedFunctions.Discouraged -- Bounded explicit action; disabled on some hosts. Provider requests retain their own timeouts.
         try { $fs = wpaicg_gacg_fs(); } catch (\Throwable $error) { ConnectionDiagnostics::error('sdk_unavailable'); return 'freemius_failed'; }
         $registered = $fs->is_registered(true);
+        $registration = get_option(self::REGISTRATION, []);
         if (!$registered) {
+            if ($resume) { return 'stale_account'; }
             // Registration email is explicit; changing it never edits the WordPress profile.
-            if ($email === '') { $email = (string) (get_option(self::REGISTRATION, [])['email'] ?? wp_get_current_user()->user_email); }
+            if ($email === '') { $email = (string) ($registration['email'] ?? wp_get_current_user()->user_email); }
             if (!is_email($email)) { return 'invalid_email'; }
             if (!self::lock(self::REGISTRATION_COOLDOWN, 60)) { return 'registration_wait'; }
-            $choice = ['email' => $email, 'marketing' => $marketing];
-            update_option(self::REGISTRATION, $choice, false);
-            if (get_option(self::REGISTRATION) !== $choice) { return 'freemius_failed'; }
+            // Match Freemius::opt_in. Only install_with_user skips the normal signup email.
+            $activation = $fs->is_pending_activation();
+            $resend = $activation && strcasecmp((string) ($registration['email'] ?? ''), $email) === 0;
+            $registration = ['email' => $email, 'marketing' => $marketing,
+                'signup' => $activation || !is_object($fs::_get_user_by_email($email))];
+            if ($source !== 'onboarding') {
+                $registration['return'] = ['origin' => $source, 'admin' => get_current_user_id(),
+                    'version' => self::CONSENT_VERSION, 'site' => home_url(), 'at' => time()];
+            }
+            update_option(self::REGISTRATION, $registration, false);
+            if (get_option(self::REGISTRATION) !== $registration) { return 'freemius_failed'; }
             try {
                 self::disable_optional_registration_tracking();
-                ConnectionDiagnostics::sdk_result($fs->opt_in($email, false, false, false, false, false, true, $marketing, [], false));
+                $opt_in = $fs->opt_in($email, false, false, false, false, false, true, $marketing, [], false);
+                ConnectionDiagnostics::sdk_result($opt_in);
             }
             catch (\Throwable $error) { ConnectionDiagnostics::error($error->getMessage()); return 'freemius_failed'; }
-            if (!$fs->is_registered(true)) { return $fs->is_pending_activation() ? 'confirm_email' : 'freemius_failed'; }
+            if (!$fs->is_registered(true)) {
+                // A failed retry can leave an earlier pending flag set. The SDK returns the next page on success.
+                if (!$fs->is_pending_activation() || (!is_string($opt_in) && $opt_in !== true) || $opt_in === '') { return 'freemius_failed'; }
+                return $resend ? 'confirm_email_resend' : 'confirm_email';
+            }
         }
-        $registration = get_option(self::REGISTRATION, []);
-        if (is_array($registration) && is_bool($registration['marketing'] ?? null)
-            && strcasecmp((string) ($registration['email'] ?? ''), (string) ($fs->get_user()->email ?? '')) === 0) {
+        // Keep the signup path across a failed Cloud handshake, scoped to the original email.
+        $same_registration = !empty($registration['email']) && strcasecmp((string) $registration['email'], (string) ($fs->get_user()->email ?? '')) === 0;
+        if ($same_registration && is_bool($registration['marketing'] ?? null)) {
             // The registration service can default this preference to true even when opt_in receives
             // false. Save the explicit choice through the SDK's authenticated product-scoped API.
             // Pending activation retains the choice above until this user is registered.
@@ -1530,7 +1639,11 @@ final class Connection
                 return array_merge($current, ['catalog' => $catalog]);
             });
         } catch (\Throwable $error) { /* Connected; model sync can be retried independently. */ }
-        self::status();
+        $status = self::status();
+        if (($result['emailVerified'] ?? null) === false && $status['emailVerified'] !== true && empty($status['revoked'])) {
+            try { self::verification_request($same_registration && !empty($registration['signup']) ? 'registration' : 'initial', '', $source); }
+            catch (\Throwable $error) { /* Keep the connection and manual resend available. */ }
+        }
         try {
             self::fresh_state();
             if ((self::connected_state()['token'] ?? null) !== $state['token']) { return 'unavailable'; }
@@ -1685,6 +1798,7 @@ final class Connection
         } catch (\Throwable $error) {
             // Removal cannot depend on network availability or an old credential still being readable.
         } finally {
+            delete_transient('aipkit_verification_request');
             foreach ([self::OPTION, self::CREDITS, self::REFUSAL_REFRESH, 'aipkit_cloud_credit_packs', self::LOCK, self::REGISTRATION, self::REGISTRATION_COOLDOWN,
                 'aipkit_cloud_used_at', 'aipkit_cloud_background_checks_removed', 'aipkit_cloud_lifecycle', ConnectionDiagnostics::OPTION] as $option) {
                 delete_option($option);
@@ -1712,6 +1826,14 @@ final class Connection
         if (!self::allowed() || $method !== 'POST') {
             wp_send_json_error(['message' => __('You cannot manage this Cloud connection.', 'gpt3-ai-content-generator')], 403);
         }
+        $origin = ($_POST['cloud_origin'] ?? '') === 'usage' ? 'usage' : 'settings';
+        if (isset($_POST['cloud_action']) && $_POST['cloud_action'] === 'resend') {
+            if (($_POST['cloud_origin'] ?? '') === 'onboarding') { $origin = 'onboarding'; }
+            // verification_request checks this nonce against the current owner while holding the connection lock.
+            $nonce = isset($_POST['security']) && is_string($_POST['security']) ? sanitize_text_field(wp_unslash($_POST['security'])) : '';
+            $result = self::transition('resend', false, false, '', $origin, $nonce);
+            wp_send_json_success(['status' => $result]);
+        }
         if (!check_ajax_referer('aipkit_cloud_connection', '_wpnonce', false)) {
             wp_send_json_error(['message' => __('Your session has expired. Reload Settings and try again.', 'gpt3-ai-content-generator')], 403);
         }
@@ -1734,8 +1856,12 @@ final class Connection
         // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- transition() validates the unchanged candidate with is_email(); malformed addresses must be rejected, not silently repaired.
         $email = isset($_POST['cloud_email']) && is_string($_POST['cloud_email']) ? trim(wp_unslash($_POST['cloud_email'])) : '';
         if ($action === 'view') { $notice = ''; }
-        elseif ($action === 'check_email' && !self::display()['registered']) { $notice = 'confirm_email'; }
-        else { $notice = self::transition($action === 'check_email' ? 'connect' : $action, $consent, $marketing, $email); }
+        elseif ($action === 'check_email' && !self::display()['registered']) { $notice = 'activation_pending'; }
+        elseif ($action === 'resume') {
+            $proof = isset($_POST['approval']) && is_string($_POST['approval']) ? sanitize_text_field(wp_unslash($_POST['approval'])) : '';
+            $notice = self::transition('resume', false, false, '', $origin, $proof);
+        }
+        else { $notice = self::transition($action === 'check_email' ? 'connect' : $action, $consent, $marketing, $email, $origin); }
         if ($action === 'balance') {
             wp_send_json_success((self::display()['connected'] ? self::credit_view_response() : self::view_response()) + ['refreshed' => $notice === 'refreshed']);
         }
@@ -1743,7 +1869,7 @@ final class Connection
     }
 
     /** Cached credit UI only: no model synchronization or pack lookup. */
-    private static function credit_view_response(string $aipkit_cloud_notice = ''): array
+    private static function credit_view_response(string $aipkit_cloud_notice = '', ?string $aipkit_email_recovery = null): array
     {
         ob_start();
         $aipkit_account_fields_only = true;
@@ -1770,10 +1896,13 @@ final class Connection
     public static function view_response(string $aipkit_cloud_notice = ''): array
     {
         $states = \WPAICG\AIPKit_Providers::get_provider_connection_states();
-        return self::credit_view_response($aipkit_cloud_notice) + [
+        // Show check results only beside the buttons. Reuse this markup in Settings and Usage.
+        $verification = in_array($aipkit_cloud_notice, ['verification_pending', 'verification_unavailable'], true);
+        $recovery = self::email_recovery_html($verification ? self::verification_message($aipkit_cloud_notice) : '');
+        return self::credit_view_response($verification && $recovery !== '' ? '' : $aipkit_cloud_notice, $recovery) + [
+            'emailRecoveryHtml' => $recovery,
             'connectionDiagnostic' => ConnectionDiagnostics::report(),
             'emailVerified' => self::display()['email_verified'],
-            'emailRecoveryHtml' => self::email_recovery_html(),
             'verificationMessage' => self::verification_message($aipkit_cloud_notice),
             'hasCredits' => (self::available_credit_units() ?? 0) > 0,
             'models' => self::models(),

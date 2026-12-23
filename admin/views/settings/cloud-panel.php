@@ -9,7 +9,7 @@ if (!defined('ABSPATH')) {
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound -- Template-local values.
 
 // The account response also serves the connect dialog; the sheet header follows its state attributes.
-$aipkit_render_account_fields = static function (string $aipkit_cloud_notice = ''): void {
+$aipkit_render_account_fields = static function (string $aipkit_cloud_notice = '', ?string $aipkit_email_recovery = null): void {
     $aipkit_cloud_display = Connection::display();
     $aipkit_cloud_is_error = in_array($aipkit_cloud_notice, ['unavailable', 'identity_check_unavailable', 'disconnect_failed', 'busy', 'forbidden', 'freemius_failed', 'installation_inactive', 'site_mismatch', 'account_unavailable', 'invalid_email', 'registration_wait', 'account_changed', 'verification_pending', 'verification_unavailable'], true);
     $aipkit_cloud_credits = $aipkit_cloud_display['connected'] && is_array($aipkit_cloud_display['credits']) ? $aipkit_cloud_display['credits'] : null;
@@ -56,11 +56,11 @@ $aipkit_render_account_fields = static function (string $aipkit_cloud_notice = '
                         <h3><?php esc_html_e('Check your email', 'gpt3-ai-content-generator'); ?></h3>
                         <p><?php
                             /* translators: %s: account email address. */
-                            echo esc_html(sprintf(__('Open the verification link sent to %s, then return here.', 'gpt3-ai-content-generator'), $aipkit_cloud_display['email']));
+                            echo esc_html(sprintf(__('Check %s for a verification link, then return here.', 'gpt3-ai-content-generator'), $aipkit_cloud_display['email']));
                         ?> <a href="<?php echo esc_url(admin_url('admin.php?page=wpaicg&aipkit_module=stats#aipkit_usage_cloud_account')); ?>"><?php esc_html_e('Change email', 'gpt3-ai-content-generator'); ?></a></p>
                     </div>
                 <?php endif; ?>
-                <?php echo Connection::email_recovery_html(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Shared renderer escapes every value. ?>
+                <?php echo $aipkit_email_recovery ?? Connection::email_recovery_html(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Shared renderer escapes every value. ?>
             <div class="aipkit_cloud_pane" data-cloud-pane="credits">
                 <section class="aipkit_settings_provider_panel_section">
                     <h3 class="aipkit_settings_provider_panel_section_title"><?php esc_html_e('Connection', 'gpt3-ai-content-generator'); ?></h3>
@@ -88,7 +88,7 @@ $aipkit_render_account_fields = static function (string $aipkit_cloud_notice = '
                         $aipkit_cloud_allowance_note = Connection::allowance_message($aipkit_cloud_credits);
                         if ($aipkit_cloud_allowance_note !== '') : ?>
                             <div class="aipkit_cloud_notice aipkit_cloud_notice--warning"><p><?php echo esc_html($aipkit_cloud_allowance_note); ?></p></div>
-                        <?php elseif ($aipkit_cloud_units === 0) : ?>
+                        <?php elseif (Connection::credits_exhausted()) : ?>
                             <div class="aipkit_cloud_notice aipkit_cloud_notice--warning"><p><strong><?php esc_html_e('Out of credits', 'gpt3-ai-content-generator'); ?></strong> <?php esc_html_e('Tools using AI Puffer stop answering until your free credits renew or you buy more.', 'gpt3-ai-content-generator'); ?></p></div>
                         <?php endif;
                     endif; ?>
@@ -140,12 +140,17 @@ $aipkit_render_account_fields = static function (string $aipkit_cloud_notice = '
                     </label>
                 <?php endif; ?>
                 <?php if ($aipkit_cloud_display['confirm_email']) : ?>
-                    <div class="aipkit_cloud_notice aipkit_cloud_notice--info">
-                        <p><?php echo esc_html(sprintf(
-                            /* translators: %s: email address that must be confirmed. */
-                            __('Check your inbox for a confirmation link sent to %s. Open it, then return here to check again.', 'gpt3-ai-content-generator'),
-                            $aipkit_cloud_display['email']
-                        )); ?></p>
+                    <div class="aipkit_cloud_notice aipkit_cloud_notice--info" role="status">
+                        <p><?php
+                            if ($aipkit_cloud_notice === 'activation_pending') {
+                                esc_html_e('No confirmation yet. If you’ve opened the link, try again in a few seconds.', 'gpt3-ai-content-generator');
+                            } elseif ($aipkit_cloud_notice === 'confirm_email') {
+                                esc_html_e('Confirmation requested. Check your inbox.', 'gpt3-ai-content-generator');
+                            } else {
+                                /* translators: %s: email address that must be confirmed. */
+                                echo esc_html(sprintf(__('Check %s for a confirmation link. Open it, then return here.', 'gpt3-ai-content-generator'), $aipkit_cloud_display['email']));
+                            }
+                        ?></p>
                     </div>
                 <?php endif; ?>
                 <label class="aipkit_cloud_check"><input type="checkbox" name="cloud_consent" value="yes" required> <span><?php printf(
@@ -159,9 +164,13 @@ $aipkit_render_account_fields = static function (string $aipkit_cloud_notice = '
                 <?php endif; ?>
                 <?php echo Connection::privacy_details_html(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Renderer escapes all values. ?>
                 <?php if ($aipkit_cloud_display['confirm_email']) : ?>
-                    <button class="aipkit_btn aipkit_cloud_btn aipkit_cloud_btn--primary" name="cloud_action" value="check_email" disabled><?php esc_html_e('Check again', 'gpt3-ai-content-generator'); ?><span class="aipkit_spinner" aria-hidden="true"></span></button>
+                    <div class="aipkit_verify_actions">
+                        <button class="aipkit-setup__btn" name="cloud_action" value="check_email" disabled><?php esc_html_e('I’ve verified my email', 'gpt3-ai-content-generator'); ?></button>
+                        <button class="aipkit-setup__link" name="cloud_action" value="connect" disabled><?php esc_html_e('Resend email', 'gpt3-ai-content-generator'); ?></button>
+                    </div>
+                <?php else : ?>
+                    <button class="aipkit_btn aipkit_btn-primary" name="cloud_action" value="connect" disabled><?php esc_html_e('Connect for free', 'gpt3-ai-content-generator'); ?><span class="aipkit_spinner" aria-hidden="true"></span></button>
                 <?php endif; ?>
-                <button class="aipkit_btn<?php echo $aipkit_cloud_display['confirm_email'] ? ' aipkit_cloud_btn' : ' aipkit_btn-primary'; ?>" name="cloud_action" value="connect" disabled><?php echo esc_html($aipkit_cloud_display['confirm_email'] ? __('Resend email', 'gpt3-ai-content-generator') : __('Connect for free', 'gpt3-ai-content-generator')); ?><span class="aipkit_spinner" aria-hidden="true"></span></button>
             </form>
         <?php endif; ?>
     </section>

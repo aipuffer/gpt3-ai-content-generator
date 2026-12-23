@@ -28,7 +28,8 @@ if ($aipkit_cloud_checked_at > 0) {
 $aipkit_cloud_has_included = $aipkit_cloud_credits !== null && ((int) ($aipkit_cloud_credits['included'] ?? 0) !== 0 || (int) ($aipkit_cloud_credits['includedAllowance']['total'] ?? 0) > 0);
 $aipkit_cloud_purchased = (int) ($aipkit_cloud_credits['purchased'] ?? 0) + (int) ($aipkit_cloud_credits['adjustments'] ?? 0);
 $aipkit_cloud_available = (int) ($aipkit_cloud_credits['available'] ?? 0);
-$aipkit_cloud_out = $aipkit_cloud_credits !== null && $aipkit_cloud_available <= 0;
+$aipkit_cloud_out = $aipkit_cloud_credits !== null && Connection::credits_exhausted();
+$aipkit_cloud_waiting = $aipkit_cloud_display['email_verified'] === false && $aipkit_cloud_available === 0 && !$aipkit_cloud_out;
 $aipkit_cloud_low = !$aipkit_cloud_out && Connection::credits_low();
 $aipkit_cloud_revoked = !empty($aipkit_cloud_display['revoked']);
 // Where the balance comes from, in the order of the bar: the free monthly credits, credits included with a plan, then
@@ -90,7 +91,7 @@ if ($aipkit_cloud_credits === null) {
     $aipkit_cloud_line = ['text' => __('Running low.', 'gpt3-ai-content-generator') . ' ' . __('Top up to keep Cloud-powered tools running.', 'gpt3-ai-content-generator'), 'tone' => 'warn'];
 } elseif ($aipkit_cloud_allowance_note !== '') {
     $aipkit_cloud_line = ['text' => $aipkit_cloud_allowance_note, 'tone' => 'warn'];
-} elseif ($aipkit_cloud_free_total > 0 && $aipkit_cloud_sources[0]['left'] <= 0 && !empty($aipkit_cloud_credits['allowance']['nextRefresh'])) {
+} elseif (!$aipkit_cloud_waiting && $aipkit_cloud_free_total > 0 && $aipkit_cloud_sources[0]['left'] <= 0 && !empty($aipkit_cloud_credits['allowance']['nextRefresh'])) {
     // Empty free credits do not establish whether included or purchased credits fund the next request.
     /* translators: %s: renewal date of the free monthly credits. */
     $aipkit_cloud_line = ['text' => sprintf(__('Free credits renew %s', 'gpt3-ai-content-generator'), $aipkit_cloud_date($aipkit_cloud_credits['allowance']['nextRefresh'])), 'tone' => ''];
@@ -141,7 +142,7 @@ $aipkit_cloud_pill = $aipkit_cloud_revoked ? [__('Reconnect needed', 'gpt3-ai-co
         <?php endif; ?>
         <?php // The panel's one Top up stands before Manage on Website actions. This copy shows only when that card has
         // none (website off or hidden), so AI credits can still be topped up; base.css hides it otherwise. ?>
-        <?php if (!$aipkit_cloud_revoked) : ?>
+        <?php if (!$aipkit_cloud_revoked && !$aipkit_cloud_waiting) : ?>
             <button type="submit" form="aipkit_usage_cloud_checkout" class="aipkit_usage_card_action is-primary" name="cloud_action" value="checkout" data-aipkit-ai-topup><svg class="aipkit_usage_card_action_icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M1.5 2h2l1.7 8h7.3l1.5-5.5H4.3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><circle cx="6.5" cy="13.2" r="1" fill="currentColor"/><circle cx="11.5" cy="13.2" r="1" fill="currentColor"/></svg><?php esc_html_e('Buy credits', 'gpt3-ai-content-generator'); ?><span class="aipkit_spinner" aria-hidden="true"></span></button>
         <?php endif; ?>
     </div>
