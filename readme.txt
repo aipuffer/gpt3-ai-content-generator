@@ -4,7 +4,7 @@ Tags: mcp, chatgpt, claude, chatbot, ai
 Requires at least: 6.0
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 2.5.43
+Stable tag: 2.5.44
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,10 +136,14 @@ The free edition's original JavaScript and CSS, build tools and instructions are
 
 == Upgrade Notice ==
 
-= 2.5.43 =
-Security update for website management and improved email verification.
+= 2.5.44 =
+Improved how AI assistants create drafts and edit WordPress blocks.
 
 == Changelog ==
+
+= 2.5.44 =
+* Assistants can create editable blocks from simple drafts and update button labels and nested blocks while preserving layout and links.
+* Added short previews of public content to help assistants find the right page faster.
 
 = 2.5.43 =
 * Fixed permission checks for website commands, protected content and custom fields.
@@ -149,9 +153,3 @@ Security update for website management and improved email verification.
 * Simplified assistant setup, access controls and website diagnostics.
 * Made it easier to resume a connection or replace an expired setup link.
 * Removed Gemini from assistant setup. Google models remain available for chatbots and AI Forms.
-
-= 2.5.41 =
-* Updated recommended models for chatbots and AI Forms.
-* Fixed missing AI Forms styles and submission issues.
-* Fixed outdated permissions for disconnected assistants.
-* Simplified onboarding.

@@ -172,7 +172,10 @@ final class Operations
         if (Registry::needs_approval($tool, $grant, $args)) {
             return empty($operation['prepare']) ? self::error('permission_denied') : call_user_func($operation['prepare'], $args);
         }
-        return $tool === 'get_site_overview' ? self::site_overview($args, $grant) : call_user_func($operation['run'], $args);
+        if ($tool === 'get_site_overview' || $tool === 'create_draft') {
+            return call_user_func($operation['run'], $args, $grant);
+        }
+        return call_user_func($operation['run'], $args);
     }
 
     public static function site_overview(object $args, array $grant = []): array
@@ -246,8 +249,18 @@ final class Operations
             // Imports and bulk edits can share a timestamp; ID keeps page boundaries deterministic.
             'perm' => 'readable', 'orderby' => ['modified' => 'DESC', 'ID' => 'DESC']]);
         $items = [];
+        $preview = trim($args->query ?? '') !== '' || $query->found_posts <= 5;
         foreach ($query->posts as $post) {
-            if (self::can_read_post($post)) { $items[] = self::item($post); }
+            if (!self::can_read_post($post)) { continue; }
+            $item = self::item($post);
+            $item['has_blocks'] = has_blocks($post);
+            // Small public texts only. Never render shortcodes, dynamic blocks or theme filters.
+            if ($preview && count($items) < 5 && $post->post_status === 'publish' && $post->post_password === ''
+                && strlen($post->post_content) <= 20000) {
+                $text = wp_strip_all_tags(preg_replace('~</(?:p|li|div|h[1-6])>|<br\s*/?>~i', ' ', $post->post_content), true);
+                if ($text !== '' && mb_strlen($text) <= 800) { $item['text_preview'] = $text; }
+            }
+            $items[] = $item;
         }
         // Do not leak inaccessible counts from WordPress's broader SQL result.
         return self::ok(['items' => $items, 'page' => $page, 'has_more' => $page < (int) $query->max_num_pages]);
@@ -309,13 +322,21 @@ final class Operations
         return $result;
     }
 
-    public static function create_draft(object $args): array
+    public static function create_draft(object $args, array $grant = []): array
     {
         $type = $args->post_type ?? 'post';
         if (!in_array($type, ['post', 'page'], true)) { return is_string($type) && post_type_exists($type) ? self::unsupported_post_type($type) : self::error('invalid_input'); }
         if (!current_user_can($type === 'page' ? 'edit_pages' : 'edit_posts')) { return self::error('permission_denied'); }
         $fields = self::content_fields($args, $type, true);
         if (is_wp_error($fields)) { return self::content_fields_error($fields); }
+        $unaltered = isset($args->content) && $args->content === $fields['post_content'];
+        // Keep the ordinary draft editable without new approvals on connections lacking native edits.
+        if (!empty($fields['post_content']) && Registry::allowed('run_ability', $grant)
+            && !Registry::needs_approval('run_ability', $grant) && use_block_editor_for_post_type($type)
+            && function_exists('wp_has_ability') && wp_has_ability('ai-puffer/gutenberg-get-document')
+            && wp_has_ability('ai-puffer/gutenberg-update-document')) {
+            $fields['post_content'] = Content::draft_prose($fields['post_content']);
+        }
         $post = $fields + ['post_type' => $type, 'post_status' => 'draft', 'post_author' => get_current_user_id()];
         self::$mutation_started = true;
         $id = wp_insert_post(wp_slash($post), true);
@@ -323,7 +344,9 @@ final class Operations
         $saved = get_post($id);
         return $saved instanceof \WP_Post && $saved->post_status === 'draft' && $saved->post_type === $type
             && (!isset($args->featured_media) || (int) get_post_thumbnail_id($id) === $args->featured_media)
-            ? self::ok(self::item($saved)) : ['state' => 'unknown', 'actions_used' => 0];
+            ? self::ok(self::item($saved) + ['has_blocks' => has_blocks($saved),
+                'saved_content_verified' => $unaltered && $saved->post_content === $fields['post_content']])
+            : ['state' => 'unknown', 'actions_used' => 0];
     }
 
     public static function update_preview(object $args): array

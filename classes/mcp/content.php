@@ -13,6 +13,7 @@ final class Content
     private const PREFIX = 'ai-puffer/gutenberg-';
     private const PATTERN_PHOTO_GUIDANCE = 'For a pattern draft with supplied photos, resolve every supplied photo to a verified WordPress Media Library ID before requesting draft creation or its approval. If an attachment cannot transfer, give the owner the WordPress upload link and wait for the upload, then verify each file. Create one draft with all verified photos in their intended slots. Leave slots for explicitly missing shots empty.';
     private const BLOCKS = ['paragraph', 'heading', 'group', 'columns', 'column', 'buttons', 'button', 'list', 'list-item', 'quote', 'image', 'separator', 'spacer'];
+    private const CONTAINERS = ['group' => '', 'column' => '', 'quote' => '', 'columns' => 'column', 'buttons' => 'button', 'list' => 'list-item'];
     private const KADENCE_PATTERN_BLOCKS = ['kadence/rowlayout', 'kadence/column', 'kadence/advancedheading', 'kadence/image'];
     private const DEFINITIONS = 'aipkit_mcp_content_definitions';
     private const PAGELAYER_WRITES = ['pagelayer-pages/create-page','pagelayer-pages/update-page','pagelayer-pages/update-element','pagelayer-pages/change-styles','pagelayer-pages/move-element'];
@@ -576,7 +577,7 @@ final class Content
             && \WP_Block_Type_Registry::get_instance()->is_registered('generateblocks/text')
             && \WP_Block_Type_Registry::get_instance()->is_registered('generateblocks/media');
         $layout = ['type' => 'string', 'maxLength' => 200000, 'description' => 'Nonempty JSON array, up to 100 nodes total and eight nested levels. Use block names without core/. Each node has block: paragraph, heading, group, columns, column, buttons, button, list, list-item, quote, image, separator or spacer. Use text for plain text (up to 10,000 characters) OR html for safe inline formatting in paragraph/heading/list-item (a, strong, em, b, i, code, s, del, mark, sub, sup, br). No outer p/h/li tags in html. heading: level 1–6. button: url. image: media_id and optional alt. spacer: integer height 1–1000 pixels. list: optional ordered boolean. Containers use children (array of nodes). Columns contain column nodes, buttons contain button nodes, lists contain list-item nodes. Core nodes do not take style or attributes. Example: [{"block":"heading","level":2,"text":"Services"},{"block":"paragraph","text":"What we do"}].'];
-        $edits = ['type' => 'string', 'maxLength' => 200000, 'description' => 'JSON array of 1–100 edits against the original version. Inline edit: {"op":"replace_inline","path":[0],"find":"exact existing text or balanced inline HTML","replace":"new text or safe inline HTML"}. path is the zero-based index path in get-document blocks_json, including unnamed freeform nodes; descend through innerBlocks. find must occur exactly once inside that paragraph, heading or leaf list-item, never inside a tag attribute. Preserve existing links/formatting when translating. Add new top-level blocks with {"op":"prepend_blocks","blocks":[layout nodes]} or {"op":"append_blocks","blocks":[layout nodes]}. Unchanged blocks, attributes, wrappers and whitespace are preserved byte-for-byte. No removal/reordering or changes to unsupported/synced blocks.'];
+        $edits = ['type' => 'string', 'maxLength' => 200000, 'description' => 'JSON array of 1–100 edits against the original version. Inline edit: {"op":"replace_inline","path":[0],"find":"exact existing text or balanced inline HTML","replace":"new text or safe inline HTML"}. path is the zero-based index path in get-document blocks_json, including unnamed freeform nodes; descend through innerBlocks. find must occur exactly once inside that paragraph, heading, leaf list-item or core/button label, never inside a tag attribute. For buttons target the individual button path, not its buttons container. Replace plain label text only, keeping the URL and formatting. For quotes edit the inner paragraph. Preserve existing links/formatting when translating. Use append_blocks or prepend_blocks with blocks (layout nodes). Omit path for top level. To insert inside a core container, set path to the parent, e.g. {"op":"append_blocks","path":[2],"blocks":[{"block":"list-item","text":"Water"}]}. Use list-item in list, button in buttons, column in columns, or ordinary blocks in group, column or quote. Unchanged blocks, attributes, wrappers and whitespace are preserved byte-for-byte. No removal/reordering or changes to unsupported/synced blocks.'];
         $copy_edits = $edits;
         if ($generateblocks) {
             $layout['description'] .= ' Active GenerateBlocks v2 additionally accepts block: generateblocks/container (children), generateblocks/text (text OR html, optional level 1–6), generateblocks/button (text,url), generateblocks/image (media_id,alt). Optional style: background/color #RRGGBB, padding 0–160, font_size 12–96, align left/center/right; containers also gap 0–80 and columns 1–4, stacking on mobile. Buttons default to 12px padding; explicit padding 0 is supported. Images start on their own line. No raw CSS, attributes, dynamic tags or executable blocks. Example: [{"block":"generateblocks/container","style":{"columns":3,"gap":24},"children":[{"block":"generateblocks/text","level":2,"text":"Services"}]}].';
@@ -603,6 +604,7 @@ final class Content
             $description = $label . '. Ordinary posts/pages only; custom types such as GeoDirectory listings/events require native plugin abilities or registered REST routes. Never infer routes from post-type names.';
             if (in_array($action, ['get-document', 'update-document'], true)) {
                 $description .= ' Read all blocks with get-document first.';
+                if ($action === 'update-document') { $description .= ' For a new list item or child use edits_json with append_blocks or prepend_blocks and the container path.'; }
                 if ($generateblocks) { $description .= ' Active GenerateBlocks v2 supports targeted text, links and Media Library image edits. Preserve containers, CSS and responsive styles.'; }
             } else {
                 $description .= ' Start with the core example in layout_json. Validate the complete layout before creating a draft. Correct a rejected block before retrying. Verify editor and public output.';
@@ -1716,6 +1718,40 @@ final class Content
         return esc_html($value);
     }
 
+    /** New sanitized prose only. Convert the entire draft or preserve the original HTML verbatim. */
+    public static function draft_prose(string $content): string
+    {
+        $source = trim(strpos($content, '<') === false ? wpautop($content) : $content);
+        $offset = $count = 0;
+        $blocks = [];
+        try {
+            while ($offset < strlen($source)) {
+                if (!preg_match('~\G<(p|h[1-6]|ul|ol)>(.*?)</\1>\s*~s', $source, $part, 0, $offset)) { return $content; }
+                $offset += strlen($part[0]);
+                $tag = $part[1];
+                if ($tag === 'ul' || $tag === 'ol') {
+                    $node = ['block' => 'list', 'ordered' => $tag === 'ol', 'children' => []];
+                    $list = trim($part[2]);
+                    $pos = 0;
+                    while ($pos < strlen($list)) {
+                        if (!preg_match('~\G<li>(.*?)</li>\s*~s', $list, $li, 0, $pos)
+                            || count($node['children']) >= 99) { return $content; }
+                        $node['children'][] = ['block' => 'list-item', 'html' => $li[1]];
+                        $pos += strlen($li[0]);
+                    }
+                } else {
+                    $node = ['block' => 'paragraph', 'html' => $part[2]];
+                    if ($tag !== 'p') { $node['block'] = 'heading'; $node['level'] = (int) $tag[1]; }
+                }
+                $blocks[] = self::node($node, 0, $count);
+            }
+        } catch (EditorRefusal $e) {
+            return $content;
+        }
+        $result = implode("\n\n", array_map('serialize_block', $blocks));
+        return $result !== '' && strlen($result) <= 200000 ? $result : $content;
+    }
+
     /** Refuse rather than silently strip formatting or executable input, regardless of unfiltered_html. */
     private static function inline_html($html): string
     {
@@ -1774,28 +1810,78 @@ final class Content
         return $ranges;
     }
 
+    private static function check_insertion_parent(array $block): void
+    {
+        $attrs = $block['attrs'];
+        if (strpos($block['blockName'], 'core/') !== 0 || !empty($attrs['templateLock']) || !empty($attrs['metadata']['bindings'])) {
+            throw new \InvalidArgumentException('Insert only in unlocked static core containers.');
+        }
+    }
+
+    private static function inserted_blocks(array $nodes, int $depth, int &$count, string $parent = '', $allowed = null): string
+    {
+        $blocks = [];
+        foreach ($nodes as $node) {
+            if (!is_array($node)) { throw new \InvalidArgumentException('Invalid inserted block.'); }
+            $child = self::node($node, $depth, $count, $parent);
+            if ($allowed !== null && (!is_array($allowed) || !in_array($child['blockName'], $allowed, true))) {
+                throw new \InvalidArgumentException('This container does not allow that child block.');
+            }
+            $blocks[] = $child;
+        }
+        return serialize_blocks($blocks);
+    }
+
+    /** Insert beside parsed children. Never reconstruct the parent, its attributes or its citation. */
+    private static function insertion_point(array $range, array $ranges, bool $before): int
+    {
+        $block = $range['block'];
+        $type = substr($block['blockName'], 5);
+        $tag = ['list' => !empty($block['attrs']['ordered']) ? 'ol' : 'ul', 'quote' => 'blockquote',
+            'group' => $block['attrs']['tagName'] ?? 'div'][$type] ?? 'div';
+        if (($type === 'group' && !in_array($tag, ['div','section','article','main','header','footer','aside','nav'], true))
+            || !preg_match('~^(\s*<' . $tag . '(?:\s[^>]*)?>)\s*(' . ($type === 'quote' ? '(?:<cite\b[^>]*>.*?</cite>\s*)?' : '') . '</' . $tag . '>\s*$)~isD', $block['innerHTML'], $parts)) {
+            throw new \InvalidArgumentException('Choose a standard container with a single native wrapper and block children.');
+        }
+        $open = $range['start'] + strlen($parts[1]);
+        $children = $block['innerBlocks'];
+        if (!$children) { return $open; }
+        // innerHTML omits child placeholders. Check the real byte positions before inserting.
+        $prefix = implode('.', $range['path']) . '.';
+        $first = $ranges[$prefix . '0']['markup_start'];
+        $last = $ranges[$prefix . (count($children) - 1)]['markup_end'];
+        if ($first < $open || $last > $range['end'] - strlen($parts[2])) {
+            throw new \InvalidArgumentException('All children must be inside the wrapper and before any citation.');
+        }
+        return $before ? $first : $last;
+    }
+
     /** All paths refer to the original document; overlapping edits are refused before any mutation. */
     private static function edit_document(string $content, string $json, bool $pattern = false): string
     {
         $edits = json_decode($json, true);
         if (!is_array($edits) || !$edits || count($edits) > 100 || array_keys($edits) !== range(0, count($edits) - 1)) { throw new \InvalidArgumentException('edits_json must contain 1–100 edits.'); }
-        $ranges = self::block_ranges($content); $changes = []; $prepend = ''; $append = ''; $count = 0;
+        $ranges = self::block_ranges($content); $changes = []; $insertions = []; $prepend = ''; $append = ''; $count = 0;
         foreach ($edits as $edit) {
             if (!is_array($edit)) { throw new \InvalidArgumentException('Each edit must be an object.'); }
             $op = $edit['op'] ?? '';
             if ($pattern && !in_array($op, ['replace_inline', 'replace_image'], true)) {
                 throw new \InvalidArgumentException('A pattern draft accepts only inline text and image edits.');
             }
-            if (in_array($op, ['prepend_blocks', 'append_blocks'], true)) {
-                if (array_diff(array_keys($edit), ['op', 'blocks']) || !is_array($edit['blocks'] ?? null) || !$edit['blocks'] || array_keys($edit['blocks']) !== range(0, count($edit['blocks']) - 1)) { throw new \InvalidArgumentException('Block insertion needs a nonempty blocks array.'); }
-                $blocks = []; foreach ($edit['blocks'] as $node) { if (!is_array($node)) { throw new \InvalidArgumentException('Invalid inserted block.'); } $blocks[] = self::node($node, 0, $count); }
-                if ($op === 'prepend_blocks') { $prepend .= serialize_blocks($blocks) . "\n\n"; }
-                else { $append .= "\n\n" . serialize_blocks($blocks); }
+            $insert = in_array($op, ['prepend_blocks', 'append_blocks'], true);
+            if ($insert && (array_diff(array_keys($edit), ['op','blocks','path']) || !is_array($edit['blocks'] ?? null)
+                || !$edit['blocks'] || array_keys($edit['blocks']) !== range(0, count($edit['blocks']) - 1))) {
+                throw new \InvalidArgumentException('Block insertion needs a nonempty blocks array.');
+            }
+            if ($insert && !array_key_exists('path', $edit)) {
+                $blocks = self::inserted_blocks($edit['blocks'], 0, $count);
+                if ($op === 'prepend_blocks') { $prepend .= $blocks . "\n\n"; }
+                else { $append .= "\n\n" . $blocks; }
                 continue;
             }
             $keys = ['replace_inline' => ['op','path','find','replace'], 'generateblocks_set_link' => ['op','path','url','find','replace'], 'generateblocks_replace_image' => ['op','path','media_id','alt']];
             if ($pattern) { $keys['replace_image'] = ['op', 'path', 'media_id', 'alt']; }
-            if (!isset($keys[$op]) || array_diff(array_keys($edit), $keys[$op])) { throw new EditorRefusal('invalid_mode', 'Unsupported document edit.'); }
+            if (!$insert && (!isset($keys[$op]) || array_diff(array_keys($edit), $keys[$op]))) { throw new EditorRefusal('invalid_mode', 'Unsupported document edit.'); }
             $path = $edit['path'] ?? null;
             if (!is_array($path) || !$path || count($path) > 9 || array_keys($path) !== range(0, count($path) - 1)) { throw new EditorRefusal('edit_target', 'Use a block index path from the current document or pattern read.'); }
             foreach ($path as $part) { if (!is_int($part) || $part < 0) { throw new EditorRefusal('edit_target', 'Block path indexes must be nonnegative integers.'); } }
@@ -1804,14 +1890,17 @@ final class Content
             $gb = in_array($name, ['generateblocks/text', 'generateblocks/media'], true);
             $kadence_text = $pattern && $name === 'kadence/advancedheading';
             $image_edit = $pattern && $op === 'replace_image' && in_array($name, ['core/image', 'kadence/image'], true);
-            if (!$range || $range['block']['innerBlocks'] || (!$gb && !$kadence_text && !$image_edit
-                && !in_array($name, ['core/paragraph', 'core/heading', 'core/list-item'], true))) {
+            if ($insert) {
+                if (strpos($name, 'core/') !== 0 || !isset(self::CONTAINERS[substr($name, 5)])) { throw new EditorRefusal('edit_target', 'Choose a supported core container path.'); }
+            } elseif (!$range || $range['block']['innerBlocks'] || (!$gb && !$kadence_text && !$image_edit
+                && !in_array($name, ['core/paragraph', 'core/heading', 'core/list-item', 'core/button'], true))) {
                 throw new \InvalidArgumentException('Choose a leaf block that supports the requested edit.');
             }
             if ($gb) { self::generateblocks_static($range['block']); }
             // Do not edit a synced pattern or third-party container indirectly through its descendants.
             for ($depth = 1; $depth < count($path); $depth++) {
                 $ancestor = $ranges[implode('.', array_slice($path, 0, $depth))] ?? null;
+                if ($insert) { self::check_insertion_parent($ancestor['block']); }
                 if ($ancestor && $ancestor['block']['blockName'] === 'generateblocks/element') {
                     $container = $ancestor['block']; $container['innerBlocks'] = []; $container['innerContent'] = []; $container['innerHTML'] = '';
                     self::generateblocks_static($container);
@@ -1819,6 +1908,18 @@ final class Content
                     && !($pattern && in_array($ancestor['block']['blockName'], ['kadence/rowlayout', 'kadence/column'], true)))) {
                     throw new \InvalidArgumentException('Editing inside unsupported, query or synced blocks is not supported.');
                 }
+            }
+            if ($insert) {
+                $parent = $range['block'];
+                self::check_insertion_parent($parent);
+                $before = $op === 'prepend_blocks';
+                $at = self::insertion_point($range, $ranges, $before);
+                if (isset($insertions[$at])) { throw new \InvalidArgumentException('Combine insertions at the same position in one blocks array.'); }
+                $insertions[$at] = true;
+                $html = self::inserted_blocks($edit['blocks'], count($path), $count, substr($name, 5), $parent['attrs']['allowedBlocks'] ?? null);
+                if ($parent['innerBlocks']) { $html = $before ? $html . "\n\n" : "\n\n" . $html; }
+                $changes[] = ['start' => $at, 'end' => $at, 'replace' => $html];
+                continue;
             }
             $html = substr($content, $range['start'], $range['end'] - $range['start']);
             if ($op !== 'replace_inline') {
@@ -1831,9 +1932,34 @@ final class Content
             }
             if ($gb && ($range['block']['blockName'] !== 'generateblocks/text' || !is_string($edit['replace'] ?? null) || preg_match('/\{\{|&#(?:0*123|x0*7b);/i', html_entity_decode($edit['replace'], ENT_QUOTES | ENT_HTML5, 'UTF-8')))) { throw new \InvalidArgumentException('Use static GenerateBlocks text, without dynamic tags.'); }
             $tags = $gb ? 'p|h[1-6]|li|span|div|a|button|figcaption' : ($kadence_text ? 'p|h[1-6]|span|div' : 'p|h[1-6]|li');
-            if (!preg_match('~^(\s*<(' . $tags . ')\b[^>]*>)([\s\S]*)(</\2>\s*)$~iD', $html, $parts)) { throw new \InvalidArgumentException('The block wrapper cannot be preserved safely.'); }
+            $button = $name === 'core/button';
+            // Keep both button wrappers outside the editable fragment, including the destination.
+            $wrapper = $button
+                ? '~^(\s*<div\b[^<>]*>\s*<(a|button)\b[^<>]*>)(.*)(</\2>\s*</div>\s*)$~isD'
+                : '~^(\s*<(' . $tags . ')\b[^>]*>)(.*)(</\2>\s*)$~isD';
+            if (!preg_match($wrapper, $html, $parts)) { throw new \InvalidArgumentException('The block wrapper cannot be preserved safely.'); }
+            if ($button) {
+                $attrs = $range['block']['attrs'];
+                $processor = new \WP_HTML_Tag_Processor($parts[1]);
+                if (!empty($attrs['metadata']['bindings']) || ($attrs['tagName'] ?? 'a') !== $parts[2]
+                    || !$processor->next_tag() || !$processor->has_class('wp-block-button')
+                    || !$processor->next_tag() || !$processor->has_class('wp-block-button__link')
+                    || preg_match('~</?a\b~i', $parts[3])) {
+                    throw new EditorRefusal('edit_target', 'Choose a static core button with one label.');
+                }
+            }
             if ($gb && strtolower($parts[2]) !== ($range['block']['attrs']['tagName'] ?? '')) { throw new \InvalidArgumentException('The GenerateBlocks tag does not match its saved settings.'); }
-            $find = self::inline_html($edit['find'] ?? null); $replace = self::inline_html($edit['replace'] ?? null);
+            $find = $edit['find'] ?? null;
+            $replace = $edit['replace'] ?? null;
+            if ($button && is_string($find) && is_string($replace)) {
+                $find = wp_kses_normalize_entities($find);
+                $replace = wp_kses_normalize_entities($replace);
+            }
+            self::inline_html($find);
+            self::inline_html($replace);
+            if ($button && (strpos($find . $replace, '<') !== false || trim($replace) === '')) {
+                throw new EditorRefusal('inline_markup', 'Replace button label text with nonempty plain text.');
+            }
             if ($find === '' || substr_count($parts[3], $find) !== 1) { throw new EditorRefusal('edit_match', 'find must match exactly once inside the selected block. Read it again.'); }
             $at = strpos($parts[3], $find); $cursor = 0;
             foreach (wp_html_split($parts[3]) as $part) {
@@ -2036,6 +2162,8 @@ final class Content
 
     private static function node(array $node, int $depth, int &$count, string $parent = ''): array
     {
+        $expected = self::CONTAINERS[$parent] ?? '';
+        if ($expected && ($node['block'] ?? null) !== $expected) { throw new EditorRefusal('invalid_nesting', esc_html($parent . ' may contain only ' . $expected . ' blocks.')); }
         if (is_string($node['block'] ?? null) && strpos($node['block'], 'generateblocks/') === 0) { return self::generateblocks_node($node, $depth, $count); }
         if (++$count > 100 || $depth > 8) { throw new EditorRefusal('block_limit', 'Use at most 100 supported core blocks, nested at most eight levels.'); }
         if (!in_array($node['block'] ?? '', self::BLOCKS, true)) { throw new EditorRefusal('unsupported_block', 'Use a supported block from layout_json, without the core/ prefix.'); }
@@ -2050,7 +2178,7 @@ final class Content
         if ($type === 'image') { $fields = array_merge($fields, ['media_id', 'alt']); }
         if ($type === 'spacer') { $fields[] = 'height'; }
         if ($type === 'list') { $fields[] = 'ordered'; }
-        $container = in_array($type, ['group', 'columns', 'column', 'buttons', 'list', 'quote'], true);
+        $container = isset(self::CONTAINERS[$type]);
         if ($container) { $fields[] = 'children'; }
         if (array_diff(array_keys($node), $fields)) { throw new EditorRefusal('unsupported_field', esc_html('Unsupported fields in ' . $type . ' block.')); }
         $attrs = []; $children = []; $html = '';
@@ -2060,8 +2188,6 @@ final class Content
             if (!isset($node['children']) || !is_array($node['children']) || array_keys($node['children']) !== range(0, count($node['children']) - 1)) { throw new EditorRefusal('invalid_nesting', 'A container needs a nonempty children array.'); }
             foreach ($node['children'] as $child) {
                 if (!is_array($child)) { throw new EditorRefusal('invalid_nesting', 'Each child must be a block node.'); }
-                $expected = ['columns' => 'column', 'buttons' => 'button', 'list' => 'list-item'][$type] ?? null;
-                if ($expected && ($child['block'] ?? null) !== $expected) { throw new EditorRefusal('invalid_nesting', esc_html($type . ' may contain only ' . $expected . ' blocks.')); }
                 $children[] = self::node($child, $depth + 1, $count, $type);
             }
             if (in_array($type, ['columns', 'buttons'], true)) { $tag = 'div'; $class = 'wp-block-' . $type; }
@@ -2281,7 +2407,9 @@ final class Content
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- Commit only the confirmed document replacement; journal settlement remains separate.
             if ($locked && $wpdb->query('COMMIT') === false) { throw new EditorRefusal('save_unconfirmed', 'The document save could not be confirmed.'); }
             $locked = 0;
-            return self::ok(['post_id' => (int) $saved, 'status' => $after->post_status, 'title' => $after->post_title, 'version' => Operations::version($after), 'block_count' => $count, 'edit_url' => get_edit_post_link($saved, 'raw'), 'preview_url' => get_preview_post_link($saved)] + ($recipe ? ['recipe_id' => $recipe_id] : []));
+            return self::ok(['post_id' => (int) $saved, 'status' => $after->post_status, 'title' => $after->post_title,
+                'version' => Operations::version($after), 'block_count' => $count, 'saved_content_verified' => true,
+                'edit_url' => get_edit_post_link($saved, 'raw'), 'preview_url' => get_preview_post_link($saved)] + ($recipe ? ['recipe_id' => $recipe_id] : []));
         } catch (\Throwable $error) {
             return ['state' => Operations::$mutation_started ? 'unknown' : 'failed', 'actions_used' => 0,
                 'operation_diagnostics' => EditorRefusal::diagnostics(self::PREFIX . $action, $preview, $error),
