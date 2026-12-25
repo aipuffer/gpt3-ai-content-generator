@@ -74,6 +74,13 @@ final class Cli
         'post meta add' => [false, 'edit_posts', 3, 3, ['force']],
         'post meta update' => [false, 'edit_posts', 3, 3, ['force']],
         'post meta delete' => [false, 'edit_posts', 2, 3, ['force']],
+        'post term list' => [true, 'read', 2, 2, []],
+        'term meta get' => [true, 'read', 2, 2, []],
+        'term meta list' => [true, 'read', 1, 1, []],
+        'term meta add' => [false, 'read', 3, 3, []],
+        'term meta update' => [false, 'read', 3, 3, []],
+        'term meta set' => [false, 'read', 3, 3, []],
+        'term meta delete' => [false, 'read', 2, 2, []],
         'post term set' => [false, 'edit_posts', 2, 20, ['by']],
         'post term add' => [false, 'edit_posts', 3, 20, ['by']],
         'post term remove' => [false, 'edit_posts', 3, 20, ['by']],
@@ -181,7 +188,7 @@ final class Cli
         'sidebar list' => [true, 'edit_theme_options', 0, 0, []],
         'widget list' => [true, 'edit_theme_options', 1, 1, []],
     ];
-    private const HELP = 'WP-CLI-compatible commands run through WordPress APIs, without shell access or a WP-CLI binary. Use wp help: additional_commands lists exact native command names, permissions, positional argument counts and flags; flags lists content/media/term adapters. One command per child operation. Use start_fleet_job for ordered background commands across explicit connected sites, get_fleet_job for progress, and cancel_fleet_job to stop commands not yet started. JSON is default; ids/count apply to returned list pages. Post creates are drafts. Ordinary post commands support posts/pages only; for custom types use the actual rest_route from wp post-type list, or inspect the plugin REST namespace index. Read a post/media version before editing and pass --expected-version. Publication is separate from content edits. Settings values are literal strings by default. On option add/update/patch and theme mod set, --format=json decodes the input value; use --format=plaintext for literal text. Example: wp option patch update my_option layout color green --format=plaintext. db query SELECT/COUNT uses the read ability; INSERT/UPDATE/DELETE uses the write ability. Database reads support single tables or up to four INNER/LEFT joined tables, COUNT/SUM/AVG/MIN/MAX, selected pure functions, OR/IN/BETWEEN and expressions. Use wp db columns TABLE to discover custom-plugin columns. Joins use authorized/redacted snapshots capped at 1000 rows/table and 4 MiB; narrow single-table reads for larger data. Core changes use typed WordPress APIs. Custom-table INSERT/UPDATE/DELETE uses atomic InnoDB batches of at most 100 matching rows; WHERE is required, and optional --expected-count binds the match count. No DDL, credentials, connection-control tables, filesystem SQL or executable functions. Search-replace --dry-run uses the read ability; live changes use the write ability. Configuration inspection returns non-secret flags only. Unlisted commands are not implemented.';
+    private const HELP = 'WP-CLI-compatible commands run through WordPress APIs, without shell access or a WP-CLI binary. Use wp help COMMAND for specific syntax. The wp prefix is optional. In full help, additional_commands lists exact native command names, permissions, positional argument counts and flags; flags lists content/media/term adapters. One command per child operation. Use start_fleet_job for ordered background commands across explicit connected sites, get_fleet_job for progress, and cancel_fleet_job to stop commands not yet started. JSON is default; ids/count apply to returned list pages. Post creates are drafts. Ordinary post commands support posts/pages only; for custom types use the actual rest_route from wp post-type list, or inspect the plugin REST namespace index. Read a post/media version before editing and pass --expected-version. Publication is separate from content edits. Settings values are literal strings by default. On option add/update/patch and theme mod set, --format=json decodes the input value; use --format=plaintext for literal text. Example: wp option patch update my_option layout color green --format=plaintext. db query SELECT/COUNT uses the read ability; INSERT/UPDATE/DELETE uses the write ability. Database reads support single tables or up to four INNER/LEFT joined tables, COUNT/SUM/AVG/MIN/MAX, selected pure functions, OR/IN/BETWEEN and expressions. Use wp db columns TABLE to discover custom-plugin columns. Joins use authorized/redacted snapshots capped at 1000 rows/table and 4 MiB; narrow single-table reads for larger data. Core changes use typed WordPress APIs. Custom-table INSERT/UPDATE/DELETE uses atomic InnoDB batches of at most 100 matching rows; WHERE is required, and optional --expected-count binds the match count. No DDL, credentials, connection-control tables, filesystem SQL or executable functions. Search-replace --dry-run uses the read ability; live changes use the write ability. Configuration inspection returns non-secret flags only. Unlisted commands are not implemented.';
 
     public static function register_abilities(): void
     {
@@ -191,13 +198,13 @@ final class Cli
                 'label' => $read ? 'WP-CLI: read' : 'WP-CLI: change',
                 // Discovery returns at most 600 characters. Keep each complete description within that budget.
                 'description' => $read
-                    ? 'Run one supported read-only WordPress command, starting with wp. Examples: wp plugin list; wp plugin search rank-math; wp help. Only commands and flags listed by wp help are supported. Run wp help without arguments. No shell. Do not add --fields. JSON is the default. Inspect posts, media, comments, users, roles/capabilities, menus, options/settings, cache, cron, rewrite, WordPress core and SQL/database tables. Post metadata needs edit access and field permission. Plugin and theme lists require activate_plugins and switch_themes respectively. Use ai-puffer/wp-cli-write for changes.'
-                    : 'Run one supported WordPress change, starting with wp. Example: wp plugin install seo-by-rank-math --activate. Only commands and flags listed by wp help are supported. Do not add --fields; JSON is default. A WordPress API adapter, not a shell or full WP-CLI. Existing user permissions and approvals apply. Post/media edits need --expected-version from a fresh read. Plugin/theme installs and updates use official WordPress.org packages. Manage WordPress core, posts, media, comments, menus, options/settings, users, roles/capabilities, plugins, themes, cache, cron, rewrite and SQL/database tables.',
+                    ? 'Run one supported read-only WordPress command, starting with wp. Examples: wp plugin list; wp plugin search rank-math; wp help. Only commands and flags listed by wp help are supported. The wp prefix is optional. Use wp help plugin list for list flags. No shell. JSON is the default. Inspect content, users, settings, plugins, themes and database tables. Post metadata needs edit access and field permission. Plugin and theme lists require activate_plugins and switch_themes respectively. Use ai-puffer/wp-cli-write for changes.'
+                    : 'Run one supported WordPress change, starting with wp. Example: wp plugin install seo-by-rank-math --activate. Only commands and flags listed by wp help are supported. The wp prefix is optional. JSON is default. A WordPress API adapter, not a shell or full WP-CLI. Existing user permissions and approvals apply. Post/media edits need --expected-version from a fresh read. Plugin/theme installs and updates use official WordPress.org packages. Manage WordPress core, content, menus, settings, users, plugins, themes, rewrite and SQL database tables.',
                 'category' => Abilities::CATEGORY,
                 'input_schema' => ['type' => 'object', 'properties' => ['command' => [
                     'type' => 'string', 'minLength' => 1, 'maxLength' => 12000,
-                    'description' => 'One complete command starting with wp. First call wp help without arguments via ai-puffer/wp-cli-read. Match the exact subcommand, positional count and allowed flags. For large reads, filter by ID ranges and select only needed columns. A small LIMIT alone may still scan too many source rows. Normal WP-CLI flags are not automatically supported. Ordinary post commands support posts/pages only; discover custom-type REST routes with wp post-type list. Omit --fields; JSON is the default output. ' . ($read ? 'Read-only commands only. Examples: wp plugin list; wp plugin search rank-math; wp help.' : 'Website changes only. Example: wp plugin install seo-by-rank-math --activate. Read help with ai-puffer/wp-cli-read.'),
-                    'examples' => $read ? ['wp plugin list', 'wp plugin search rank-math', 'wp help'] : ['wp plugin install seo-by-rank-math --activate'],
+                    'description' => 'One complete command starting with wp. The wp prefix is optional. Use wp help COMMAND via ai-puffer/wp-cli-read for syntax. Match the exact subcommand, positional count and allowed flags. For large reads, filter by ID ranges and select only needed columns. A small LIMIT alone may still scan too many source rows. Normal WP-CLI flags are not automatically supported. Ordinary post commands support posts/pages only; discover custom-type REST routes with wp post-type list. Use --fields on supported lists only. JSON is the default output. ' . ($read ? 'Read-only commands only. Examples: wp plugin list; wp plugin search rank-math; wp help.' : 'Website changes only. Example: wp plugin install seo-by-rank-math --activate. Read help with ai-puffer/wp-cli-read.'),
+                    'examples' => $read ? ['wp plugin list --status=active --fields=name,version', 'wp plugin search rank-math', 'wp help plugin list'] : ['wp plugin install seo-by-rank-math --activate'],
                 ]], 'required' => ['command'], 'additionalProperties' => false],
                 // These commands belong to the assistant connection, not the core REST runner.
                 'meta' => ['show_in_rest' => false, 'mcp' => ['public' => true],
@@ -242,8 +249,7 @@ final class Cli
         }
         if ($quote !== '') { throw new CliRefusal('unclosed_quote', 'Unclosed quote.'); }
         if ($started) { $tokens[] = $token; }
-        if (($tokens[0] ?? '') !== 'wp') { throw new CliRefusal('missing_wp_prefix', 'Start the command with wp.'); }
-        return array_slice($tokens, 1);
+        return ($tokens[0] ?? '') === 'wp' ? array_slice($tokens, 1) : $tokens;
     }
 
     /** Parse and translate only; does not read or mutate the site. Unknown flags never silently disappear. */
@@ -279,9 +285,41 @@ final class Cli
             if (!is_string($value) || !preg_match('/^[1-9][0-9]{0,9}$/D', $value)) { throw new CliRefusal('invalid_numeric_argument', 'Use a positive integer ID or page size.'); }
             return (int) $value;
         };
-        // WPVibe's media-list alias maps to the same attachment read, not a second media implementation.
+        // The media-list alias maps to the same attachment read, not a second media implementation.
         if ($words === ['media', 'list']) { $words = ['post', 'list']; $group = 'post'; $flags['post_type'] = 'attachment'; }
-        if ($words === ['help']) { $tool = 'help'; }
+        $fields = null;
+        if (isset($flags['fields']) || isset($flags['field'])) {
+            $single = isset($flags['field']);
+            $fields = explode(',', $flags['field'] ?? $flags['fields']);
+            if ((($words[1] ?? '') !== 'list' && ($words[2] ?? '') !== 'list') || ($single && (isset($flags['fields']) || count($fields) !== 1)) || $format !== 'json'
+                || !preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*(,[a-zA-Z_][a-zA-Z0-9_]*){0,29}$/D', implode(',', $fields))) {
+                throw new CliRefusal('unsupported_flag', 'Use --field=KEY or --fields=KEY,KEY with a supported list.');
+            }
+            unset($flags['fields'], $flags['field']);
+        }
+        $list_filters = [];
+        if (in_array($words, [['plugin', 'list'], ['theme', 'list']], true)) {
+            foreach (['status' => ['active', 'inactive', 'must-use', 'active-network'], 'update' => ['available', 'none']] as $flag => $values) {
+                if (!isset($flags[$flag])) { continue; }
+                if (!in_array($flags[$flag], $values, true) || ($group === 'theme' && in_array($flags[$flag], ['must-use', 'active-network'], true))) {
+                    throw new CliRefusal('unsupported_flag', 'Unsupported list filter. Check wp help for accepted values.');
+                }
+                $list_filters[$flag] = $flags[$flag];
+                unset($flags[$flag]);
+            }
+        }
+        if ($words === ['theme', 'restore-backup']) {
+            if (!isset($flags['expected-version']) || !preg_match('/^[0-9a-f]{64}$/D', $flags['expected-version'])) {
+                throw new CliRefusal('missing_expected_version', 'Use the live version from ai-puffer/theme-status for this Premium workspace.');
+            }
+            $tool = 'theme_rollback';
+            $read = false;
+            $consume(['expected-version' => 'version']);
+        } elseif ($group === 'help') {
+            if (count($words) > 4) { throw new CliRefusal('argument_count', 'Use help followed by a command name.'); }
+            $tool = 'help';
+            $args['topic'] = implode(' ', array_slice($words, 1));
+        }
         elseif (in_array($words, [['core', 'version'], ['plugin', 'list'], ['theme', 'list']], true)) { $tool = 'get_site_overview'; }
         elseif (in_array($group, ['post', 'media'], true)) {
             if ($group === 'post' && $action === 'meta' && ($words[4] ?? '') === '_wp_attachment_image_alt'
@@ -377,7 +415,9 @@ final class Cli
         if ($flags) { throw new CliRefusal('unsupported_flag', 'Unsupported flag(s): ' . implode(', ', array_keys($flags)) . '. Use wp help.'); }
         if ($format !== 'json' && $action !== 'list' && !($tool === 'cli_native' && substr($args['key'], -5) === ' list')) { throw new CliRefusal('unsupported_format', 'ids/count formats apply to lists only.'); }
         if ($porcelain && !($action === 'create' || $tool === 'upload_media')) { throw new CliRefusal('unsupported_format', 'porcelain is supported only for create/import commands.'); }
-        return ['tool' => $tool, 'args' => (object) $args, 'read' => $read, 'format' => $format, 'group' => $group, 'porcelain' => $porcelain];
+        if ($fields && !$read) { throw new CliRefusal('unsupported_flag', 'Field selection requires a list read.'); }
+        return ['fields' => $fields, 'single' => $single ?? false, 'filters' => $list_filters,
+            'tool' => $tool, 'args' => (object) $args, 'read' => $read, 'format' => $format, 'group' => $group, 'porcelain' => $porcelain];
     }
 
     public static function dispatch($result, string $name, $input, bool $preview)
@@ -386,14 +426,41 @@ final class Cli
         return self::execute((array) $input, false, $preview);
     }
 
+    private static function can_rollback_theme(): bool
+    {
+        return class_exists(\WPAICG\Lib\Mcp\Themes::class) && function_exists('wp_has_ability') && wp_has_ability('ai-puffer/theme-rollback');
+    }
+
     private static function execute(array $input, bool $read, bool $preview): array
     {
         try {
             $plan = self::plan($input['command'] ?? '');
             if ($read !== $plan['read']) { throw new CliRefusal($plan['read'] ? 'use_read_ability' : 'use_write_ability', $plan['read'] ? 'Use ai-puffer/wp-cli-read.' : 'This command changes the site. Use ai-puffer/wp-cli-write.'); }
+            if ($plan['tool'] === 'theme_rollback') {
+                if (!self::can_rollback_theme()) { return Operations::error('permission_denied'); }
+                return \WPAICG\Lib\Mcp\Themes::execute('rollback', (array) $plan['args'], $preview);
+            }
             if ($plan['tool'] === 'help') {
                 $out = ['state' => 'succeeded', 'actions_used' => 1, 'result' => ['help' => self::HELP,
-                    'additional_commands' => self::NATIVE, 'conditional_read_commands' => ['db query' => 'SELECT/COUNT uses wp-cli-read; INSERT/UPDATE/DELETE uses wp-cli-write.', 'search-replace' => '--dry-run uses wp-cli-read; live changes use wp-cli-write.'], 'flags' => ['post list' => 'post_type, post_status, s, paged, posts_per_page', 'post create' => 'post_title, post_content, post_excerpt, post_name, post_type, post_status=draft, post_category/tags_input (term IDs), featured_media', 'post update' => 'quoted expected-version plus post_title/post_content/post_excerpt/post_name/post_category/tags_input/featured_media OR post_status=publish|future, publish-at', 'media import' => 'title, alt', 'post meta update' => 'Attachment alt uses expected-version; ordinary post metadata uses KEY VALUE and optional explicit force for protected keys. Credential and connection metadata is never exposed.', 'term list' => 'search, page, number (1–100)', 'term create/update' => 'name, slug, description, parent'], 'format' => 'json default; ids/count on lists. No implicit shell expansion.']];
+                    'additional_commands' => self::NATIVE, 'conditional_read_commands' => ['db query' => 'SELECT/COUNT uses wp-cli-read; INSERT/UPDATE/DELETE uses wp-cli-write.', 'search-replace' => '--dry-run uses wp-cli-read; live changes use wp-cli-write.'], 'flags' => [
+                        'plugin list' => 'status=active|inactive|must-use|active-network, update=available|none (cached), fields=name,title,file,version,status,update,update_version',
+                        'theme list' => 'status=active|inactive, update=available|none (cached), fields=name,title,version,status,update,update_version',
+                        'core version' => 'no flags', 'post get' => 'ID', 'media list' => 's, paged, posts_per_page', 'term get' => 'taxonomy ID', 'term delete' => 'taxonomy ID',
+                        'post list' => 'post_type, post_status, s, paged, posts_per_page', 'post create' => 'post_title, post_content, post_excerpt, post_name, post_type, post_status=draft, post_category/tags_input (term IDs), featured_media', 'post update' => 'quoted expected-version plus post_title/post_content/post_excerpt/post_name/post_category/tags_input/featured_media OR post_status=publish|future, publish-at', 'media import' => 'title, alt', 'post meta update' => 'Attachment alt uses expected-version; ordinary post metadata uses KEY VALUE and optional explicit force for protected keys. Credential and connection metadata is never exposed.', 'term list' => 'search, page, number (1–100)', 'term create/update' => 'name, slug, description, parent'], 'format' => 'json default; ids/count on lists. No implicit shell expansion.']];
+                if (self::can_rollback_theme()) {
+                    $out['result']['flags']['theme restore-backup'] = 'Premium workspace rollback only. Pass --expected-version from ai-puffer/theme-status.';
+                }
+                $topic = $plan['args']->topic;
+                if ($topic !== '') {
+                    $help = &$out['result'];
+                    foreach (['flags', 'additional_commands', 'conditional_read_commands'] as $group) {
+                        $help[$group] = array_filter($help[$group], static function ($key) use ($topic) {
+                            return $key === $topic || strpos($key, $topic . ' ') === 0;
+                        }, ARRAY_FILTER_USE_KEY);
+                    }
+                    if (!$help['flags'] && !$help['additional_commands']) { throw new CliRefusal('command_not_supported', 'Unknown topic. Use wp help for the full list.'); }
+                    $help['help'] = 'Native entries show read-only, capability, minimum and maximum arguments, then accepted flags. Lists support --field or --fields for returned columns. Use --flag=value.';
+                }
             } else {
                 if ($plan['tool'] === 'cli_native') {
                     $out = self::native((array) $plan['args'], $preview);
@@ -417,13 +484,42 @@ final class Cli
                     $items = [];
                     foreach (wp_get_themes() as $slug => $theme) {
                         $items[] = ['name' => $slug, 'title' => $theme->get('Name'), 'version' => $theme->get('Version'), 'status' => $slug === get_stylesheet() ? 'active' : 'inactive'];
-                        if (count($items) === 100) { break; }
                     }
                     $data = ['items' => $items, 'limit' => 100];
                 } else { $data = $plan['group'] === 'core' ? ['version' => $data['wordpress_version']] : ['items' => $data['plugins']]; }
             } elseif (isset($data['data_json'])) {
                 $decoded = json_decode($data['data_json'], true);
                 unset($data['data_json']); $data['data'] = $decoded;
+            }
+            if (in_array($plan['group'], ['plugin', 'theme'], true) && $plan['tool'] === 'get_site_overview') {
+                $plugins = $plan['group'] === 'plugin';
+                $updates = get_site_transient($plugins ? 'update_plugins' : 'update_themes');
+                $items = [];
+                foreach ($data['items'] as $item) {
+                    if ($plugins) {
+                        $item['title'] = $item['name'];
+                        $item['slug'] = strpos($item['file'], '/') === false ? basename($item['file'], '.php') : dirname($item['file']);
+                        if ($plan['fields']) { $item['name'] = $item['slug']; }
+                        $item['status'] = $item['type'] === 'must_use' ? 'must-use' : ($item['network_active'] ? 'active-network' : ($item['active'] ? 'active' : 'inactive'));
+                    }
+                    $key = $plugins ? $item['file'] : $item['name'];
+                    $update = (array) ($updates->response[$key] ?? []);
+                    $item['update'] = $update ? 'available' : (isset($updates->last_checked) ? 'none' : 'unknown');
+                    $item['update_version'] = (string) ($update['new_version'] ?? '');
+                    if (array_diff_assoc($plan['filters'], $item)) { continue; }
+                    $items[] = $item;
+                    if (!$plugins && count($items) === 100) { break; }
+                }
+                $data['items'] = $items;
+            }
+            if ($plan['fields']) {
+                $list = isset($data['items']) ? 'items' : 'data';
+                if (!isset($data[$list]) || !is_array($data[$list])) { throw new CliRefusal('unsupported_flag', 'This list does not support field selection.'); }
+                $wanted = array_flip($plan['fields']);
+                foreach ($data[$list] as $index => $row) {
+                    if (!is_array($row) || array_diff_key($wanted, $row)) { throw new CliRefusal('unsupported_flag', 'Choose fields returned by this list.'); }
+                    $data[$list][$index] = $plan['single'] ? $row[$plan['fields'][0]] : array_intersect_key($row, $wanted);
+                }
             }
             if ($plan['format'] !== 'json') {
                 $items = $data['items'] ?? $data['data'] ?? [];
@@ -519,6 +615,39 @@ final class Cli
         if (strpos($key, 'menu ') === 0 || $key === 'sidebar list' || $key === 'widget list') {
             return self::navigation($args, $preview);
         }
+        if (strpos($key, 'term meta ') === 0) {
+            $term_id = $id($p[0]);
+            $term = get_term($term_id);
+            if (!$term || is_wp_error($term) || !current_user_can('edit_term', $term_id)) { return Operations::error('permission_denied'); }
+            $verb = substr($key, 10);
+            $cap = $verb === 'add' ? 'add_term_meta' : ($verb === 'delete' ? 'delete_term_meta' : 'edit_term_meta');
+            $allowed = static function ($field) use ($term_id, $cap) {
+                return is_string($field) && $field !== '' && strlen($field) <= 200 && $field[0] !== '_' && !Guard::private_key($field)
+                    && !is_protected_meta($field, 'term') && current_user_can($cap, $term_id, $field);
+            };
+            if ($verb === 'list') {
+                $items = [];
+                foreach (array_keys(get_term_meta($term_id)) as $field) {
+                    if ($allowed($field)) {
+                        // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key, WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- These labels describe the response for a single term.
+                        $items[] = ['meta_key' => $field, 'meta_value' => get_term_meta($term_id, $field, false)];
+                    }
+                }
+                return $ok(['items' => $items]);
+            }
+            $field = $p[1];
+            if (wp_slash($field) !== $field || !$allowed($field)) { return Operations::error('permission_denied'); }
+            if ($verb === 'get') { return $ok(['id' => $term_id, 'key' => $field, 'value' => get_term_meta($term_id, $field, true)]); }
+            if ($preview) { return $approval(); }
+            $saved = $effect(static function () use ($verb, $term_id, $field, $p) {
+                if ($verb === 'delete') { return delete_term_meta($term_id, $field); }
+                if ($verb === 'add') { return add_term_meta($term_id, wp_slash($field), wp_slash($p[2])); }
+                return update_term_meta($term_id, wp_slash($field), wp_slash($p[2]));
+            });
+            if (is_wp_error($saved) || ($verb === 'add' && !$saved)) { return $ok(false); }
+            $verified = $verb === 'delete' ? !metadata_exists('term', $term_id, $field) : in_array($p[2], get_term_meta($term_id, $field, false), true);
+            return $ok($verified ? ['id' => $term_id, 'key' => $field, 'deleted' => $verb === 'delete'] : false);
+        }
         if (strpos($key, 'post ') === 0) {
             $post_id = $id($p[0]); $post = get_post($post_id);
             if (!$post || !current_user_can('edit_post', $post_id)
@@ -538,9 +667,9 @@ final class Cli
                 if ($meta !== '' && Guard::private_key($meta)) { return Operations::error('private_metadata'); }
                 if ($verb === 'list') {
                     $items = []; $keys = isset($f['keys']) ? explode(',', $f['keys']) : array_keys(get_post_meta($post_id));
-                    // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key, WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- These are response field labels, not WP_Query arguments.
                     foreach ($keys as $name) {
                         if (self::allows_meta($post, $name)) {
+                            // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key, WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- These labels describe the response for a single post.
                             $items[] = ['post_id' => $post_id, 'meta_key' => $name, 'meta_value' => get_post_meta($post_id, $name, false)];
                         }
                     }
@@ -564,6 +693,14 @@ final class Cli
             }
             $taxonomy = get_taxonomy($p[1]);
             if (!$taxonomy || !is_object_in_taxonomy($post->post_type, $p[1]) || !current_user_can($taxonomy->cap->assign_terms)) { return Operations::error('permission_denied'); }
+            if ($key === 'post term list') {
+                if (!Operations::can_read_post($post)) { return Operations::error('permission_denied'); }
+                $terms = wp_get_object_terms($post_id, $p[1]);
+                if (is_wp_error($terms)) { return $ok(false); }
+                $items = [];
+                foreach ($terms as $term) { $items[] = ['term_id' => $term->term_id, 'name' => $term->name, 'slug' => $term->slug, 'taxonomy' => $term->taxonomy]; }
+                return $ok(['items' => $items]);
+            }
             $by = $f['by'] ?? 'slug'; if (!in_array($by, ['slug', 'id', 'name'], true)) { throw new CliRefusal('invalid_term_lookup', 'by must be slug, id or name.'); }
             $ids = [];
             foreach (array_slice($p, 2) as $value) {
@@ -811,7 +948,7 @@ final class Cli
                 if (($tokens[$at]['kind'] ?? '') === 'word' && strcasecmp((string) $tokens[$at]['value'], 'COUNT') === 0 && ($tokens[$at + 1]['value'] ?? '') === '(' && $take('COUNT')) { $need('('); $need('*'); $need(')'); $field = ['column' => '*', 'count' => true, 'alias' => 'count']; }
                 elseif ($take('*')) { $field = ['column' => '*', 'count' => false, 'alias' => '*']; }
                 else { $column = $name(); $field = ['column' => $column, 'count' => false, 'alias' => $column]; }
-                if ($take('AS')) { $field['alias'] = $name(); }
+                if ($take('AS') || (($tokens[$at]['kind'] ?? '') === 'word' && strcasecmp($tokens[$at]['value'], 'FROM') !== 0)) { $field['alias'] = $name(); }
                 if (($field['column'] === '*' && !$field['count'] && $field['alias'] !== '*') || strpos(strtolower($field['alias']), '_mcp_') === 0 || strlen($field['alias']) > 64) { throw new CliRefusal('invalid_sql_alias', 'Reserved SQL result alias.'); }
                 $out['fields'][] = $field;
             } while ($take(',')); $need('FROM'); $out['table'] = $name();
@@ -829,10 +966,21 @@ final class Cli
         if ($out['type'] === 'SELECT') {
             if ($take('GROUP')) { $need('BY'); do { $out['group'][] = $name(); } while ($take(',')); }
             if ($take('ORDER')) { $need('BY'); $out['order'] = ['column' => $name(), 'descending' => $take('DESC')]; if (!$out['order']['descending']) { $take('ASC'); } }
-            if ($take('LIMIT')) { $number = $value(); if (!is_int($number) || $number < 1 || $number > 1000) { throw new CliRefusal('invalid_sql_page', 'SQL limit must be1–1000.'); } $out['limit'] = $number; if ($take('OFFSET')) { $out['offset'] = $value(); } elseif ($take(',')) { $out['offset'] = $number; $out['limit'] = $value(); } }
-            if (!is_int($out['offset']) || $out['offset'] < 0 || $out['offset'] > 1000000 || !is_int($out['limit']) || $out['limit'] < 1 || $out['limit'] > 1000) { throw new CliRefusal('invalid_sql_page', 'Invalid bounded SQL page.'); }
+            if ($take('LIMIT')) {
+                $out['limit'] = $value();
+                if ($take('OFFSET')) { $out['offset'] = $value(); }
+                elseif ($take(',')) { $out['offset'] = $out['limit']; $out['limit'] = $value(); }
+            }
+            self::validate_page($out['limit'], $out['offset']);
         }
         $take(';'); if ($at !== count($tokens)) { throw new CliRefusal('unsupported_sql_statement', 'Only one supported single-table SQL statement is allowed.'); } return $out;
+    }
+
+    private static function validate_page($limit, $offset): void
+    {
+        if (!is_int($limit) || $limit < 1 || $limit > 1000 || !is_int($offset) || $offset < 0 || $offset > 1000000) {
+            throw new CliRefusal('invalid_sql_page', 'Use a LIMIT from 1 to 1000 and an OFFSET from 0 to 1000000.');
+        }
     }
 
     private static function database(array $args, bool $preview): array
@@ -916,13 +1064,16 @@ final class Cli
             $order = $plan['order']['column']; foreach ($expanded as $field) { if (strcasecmp($field['alias'], $order) === 0) { $order = $field['column']; break; } }
             $order = $column($order); if (in_array($order, ['option_value', 'meta_value'], true)) { return Operations::error('value_order_not_exposed'); } $descending = $plan['order']['descending'];
         }
-        $fetch = $aggregate ? 1001 : $plan['limit'] + 1; $offset = $aggregate ? 0 : $plan['offset'];
+        // A simple count of visible posts needs only IDs. Keep object checks and
+        // a hard ceiling, and never treat a partial count as a full result.
+        $ceiling = $name === 'posts' && !$plan['group'] && count($expanded) === 1 && $aggregate ? 3000 : 1000;
+        $fetch = $aggregate ? $ceiling + 1 : $plan['limit'] + 1; $offset = $aggregate ? 0 : $plan['offset'];
         $sql = 'SELECT ' . implode(', ', $select) . ' FROM `' . $schema['table'] . '`' . ($where ? ' WHERE ' . implode(' AND ', $where) : '') . ' ORDER BY `' . $order . '` ' . ($descending ? 'DESC' : 'ASC') . ' LIMIT %d OFFSET %d';
         $parameters[] = $fetch; $parameters[] = $offset;
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Only fixed schema identifiers/operators reach this rebuilt query; every literal and page bound is prepared.
         $rows = $wpdb->get_results($wpdb->prepare($sql, $parameters), ARRAY_A);
         if ($wpdb->last_error || !is_array($rows)) { return self::database_failure('select'); }
-        if ($aggregate && count($rows) > 1000) { return Operations::error('query_too_broad', 'Narrow the WHERE clause: exact aggregates are bounded to1000 input rows, never silently truncated counts.'); }
+        if ($aggregate && count($rows) > $ceiling) { return Operations::error('query_too_broad', 'Narrow the WHERE clause: filter by ID range. Exact counts stop at the input limit and never return partial totals.'); }
         $has_more = !$aggregate && count($rows) > $plan['limit']; if (!$aggregate) { $rows = array_slice($rows, 0, $plan['limit']); }
         $items = []; $omitted = 0;
         foreach ($rows as $row) {
@@ -935,6 +1086,7 @@ final class Cli
             if (!$groups && !$plan['group']) { $groups['all'] = ['row' => [], 'count' => 0]; }
             $projected = []; foreach ($groups as $group) { $item = []; foreach ($expanded as $field) { $item[$field['alias']] = $field['count'] ? $group['count'] : ($group['row'][$field['column']] ?? null); } $projected[] = $item; }
             if ($plan['order']) { $sort = $plan['order']['column']; foreach (array_column($expanded, 'alias') as $alias) { if (strcasecmp($alias, $sort) === 0) { $sort = $alias; break; } } if (!in_array($sort, array_column($expanded, 'alias'), true)) { return Operations::error('unknown_order_alias'); } $direction = $plan['order']['descending'] ? -1 : 1; usort($projected, static function ($a, $b) use ($sort, $direction) { return ($a[$sort] <=> $b[$sort]) * $direction; }); }
+            $has_more = count($projected) > $plan['offset'] + $plan['limit'];
             $items = array_slice($projected, $plan['offset'], $plan['limit']);
         } else { $projected = []; foreach ($items as $row) { $item = []; foreach ($expanded as $field) { $item[$field['alias']] = $row[$field['column']] ?? null; } $projected[] = Guard::public_data($item); } $items = $projected; }
         return $ok(['items' => $items, 'limit' => $plan['limit'], 'offset' => $plan['offset'], 'has_more' => $has_more, 'protected_rows_omitted' => $omitted,
@@ -1073,7 +1225,7 @@ final class Cli
             $depth--; return $node;
         };
         $need('SELECT'); $distinct = $take('DISTINCT'); $fields = [];
-        do { $node = $expr(4); $alias = null; if ($take('AS')) { $alias = $name(); } $fields[] = [$node, $alias]; } while ($take(','));
+        do { $node = $expr(4); $alias = null; if ($take('AS') || (($tokens[$at]['kind'] ?? '') === 'word' && strcasecmp($tokens[$at]['value'], 'FROM') !== 0)) { $alias = $name(); } $fields[] = [$node, $alias]; } while ($take(','));
         $source = static function () use ($name, $take, $peek): array { $table = $name(); $alias = $table; if ($take('AS')) { $alias = $name(); } elseif (is_string($peek()) && preg_match('/^[a-zA-Z_]\w*$/D', $peek()) && !in_array(strtoupper($peek()), ['WHERE', 'JOIN', 'LEFT', 'INNER', 'GROUP', 'ORDER', 'LIMIT'], true)) { $alias = $name(); } return [$table, $alias]; };
         $need('FROM'); $sources = [[$source(), null, null]];
         while (in_array(strtoupper((string) $peek()), ['JOIN', 'INNER', 'LEFT'], true)) { $kind = $take('LEFT') ? 'LEFT' : 'INNER'; if ($kind === 'LEFT') { $take('OUTER'); } else { $take('INNER'); } $need('JOIN'); $table = $source(); $need('ON'); $sources[] = [$table, $kind, $expr()]; if (count($sources) > 4) { throw new CliRefusal('sql_complexity_limit', 'At most four tables per read'); } }
@@ -1081,8 +1233,12 @@ final class Cli
         if ($take('GROUP')) { $need('BY'); do { $groups[] = $expr(4); } while ($take(',')); }
         if ($take('ORDER')) { $need('BY'); do { $node = $expr(4); $descending = $take('DESC'); if (!$descending) { $take('ASC'); } $orders[] = [$node, $descending]; } while ($take(',')); }
         $limit = 100; $offset = 0;
-        if ($take('LIMIT')) { $n = $tokens[$at++] ?? []; $limit = $n['value'] ?? null; if ($take('OFFSET')) { $n = $tokens[$at++] ?? []; $offset = $n['value'] ?? null; } elseif ($take(',')) { $offset = $limit; $n = $tokens[$at++] ?? []; $limit = $n['value'] ?? null; } }
-        if (!is_int($limit) || $limit < 1 || $limit > 1000 || !is_int($offset) || $offset < 0 || $offset > 1000000) { throw new CliRefusal('invalid_sql_page', 'Use bounded LIMIT1–1000 and a valid offset'); }
+        if ($take('LIMIT')) {
+            $limit = $tokens[$at++]['value'] ?? null;
+            if ($take('OFFSET')) { $offset = $tokens[$at++]['value'] ?? null; }
+            elseif ($take(',')) { $offset = $limit; $limit = $tokens[$at++]['value'] ?? null; }
+        }
+        self::validate_page($limit, $offset);
         $take(';'); if ($at !== count($tokens)) { throw new CliRefusal('unsupported_sql_statement', 'Only one SELECT statement is supported'); }
         // Resolve the complete schema before planning: an unqualified column must never become
         // unambiguous merely because another source has not been fetched yet.
