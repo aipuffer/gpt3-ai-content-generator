@@ -4,7 +4,7 @@ Tags: mcp, chatgpt, claude, chatbot, ai
 Requires at least: 6.0
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 2.5.44
+Stable tag: 2.5.45
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,10 +136,13 @@ The free edition's original JavaScript and CSS, build tools and instructions are
 
 == Upgrade Notice ==
 
-= 2.5.44 =
-Improved how AI assistants create drafts and edit WordPress blocks.
+= 2.5.45 =
+An interrupted website change no longer stops your assistant from working on unrelated tasks.
 
 == Changelog ==
+
+= 2.5.45 =
+* Assistants can check uncertain changes and continue independent work without a dashboard review.
 
 = 2.5.44 =
 * Assistants can create editable blocks from simple drafts and update button labels and nested blocks while preserving layout and links.
@@ -148,8 +151,3 @@ Improved how AI assistants create drafts and edit WordPress blocks.
 = 2.5.43 =
 * Fixed permission checks for website commands, protected content and custom fields.
 * Fixed missing confirmation emails for some existing Freemius accounts and improved resend feedback.
-
-= 2.5.42 =
-* Simplified assistant setup, access controls and website diagnostics.
-* Made it easier to resume a connection or replace an expired setup link.
-* Removed Gemini from assistant setup. Google models remain available for chatbots and AI Forms.

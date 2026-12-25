@@ -121,7 +121,6 @@ export function assistantScreen(model, ui, now) {
     }
     const alerts = [
         model.approvals ? `<a class="notice-row" href="${esc(model.requestUrl)}">${__('Requests awaiting approval', 'gpt3-ai-content-generator')} (${model.approvals}) ${icon('arrow-right-alt2')}</a>` : '',
-        model.review ? `<a class="notice-row" href="${esc(model.reviewUrl)}"><span>${__('Review interrupted changes', 'gpt3-ai-content-generator')} (${model.review})<small>${__('Check before retrying. WordPress may have saved these changes.', 'gpt3-ai-content-generator')}</small></span>${icon('arrow-right-alt2')}</a>` : '',
         paused ? pausedNote() : '',
         unavailable || ui.outage ? note(__('Couldn’t refresh connections', 'gpt3-ai-content-generator'), enabled && !paused ? __('You can still pause changes or turn off access in Site controls.', 'gpt3-ai-content-generator') : '', button('refresh', __('Try again', 'gpt3-ai-content-generator'))) : '',
         ...retry.map(r => note(esc(r.name) + ' · ' + __('Access blocked on this site', 'gpt3-ai-content-generator'), __('AI Puffer hasn’t confirmed the disconnect yet.', 'gpt3-ai-content-generator'), button('retry', __('Retry confirmation', 'gpt3-ai-content-generator')).replace('data-do=', `data-id="${esc(r.id)}" data-do=`))),

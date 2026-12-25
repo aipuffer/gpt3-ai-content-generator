@@ -1587,22 +1587,6 @@ final class Content
         }
     }
 
-    /** Only this typed adapter's durable evidence is rendered as a multi-item recovery record. */
-    public static function recorded_progress(array $row): ?array
-    {
-        $args = json_decode($row['args'] ?? '{}', true);
-        if (($row['tool'] ?? '') !== 'run_ability' || ($args['name'] ?? '') !== 'ai-puffer/content-apply-changes') { return null; }
-        $response = json_decode($row['response'] ?? '{}', true);
-        $progress = json_decode($response['result']['data_json'] ?? '{}', true);
-        return is_array($progress) && isset($progress['items']) && is_array($progress['items']) ? $progress : null;
-    }
-
-    public static function has_completed_items(array $row): bool
-    {
-        $progress = self::recorded_progress($row);
-        return $progress && in_array('succeeded', array_column($progress['items'], 'state'), true);
-    }
-
     private static function changes_signature(array $items, int $expires): string
     {
         return hash_hmac('sha256', wp_json_encode([home_url(), get_current_user_id(), $expires, $items]), wp_salt('auth'));

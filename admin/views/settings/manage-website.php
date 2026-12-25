@@ -43,10 +43,6 @@ if ($aipkit_mcp_part !== 'pane' && $aipkit_mcp_manageable && Schema::ready()) {
         $aipkit_mcp_card_attention = true;
         /* translators: %s: number of publications waiting for approval. */
         $aipkit_mcp_card_summary = sprintf(_n('%s publication waiting for your approval', '%s publications waiting for your approval', $aipkit_mcp_card_approvals, 'gpt3-ai-content-generator'), number_format_i18n($aipkit_mcp_card_approvals));
-    } elseif ($aipkit_mcp_card_review = count(\WPAICG\Mcp\Screens::needs_review())) {
-        $aipkit_mcp_card_attention = true;
-        /* translators: %s: number of interrupted website changes. */
-        $aipkit_mcp_card_summary = sprintf(_n('%s change needs your review', '%s changes need your review', $aipkit_mcp_card_review, 'gpt3-ai-content-generator'), number_format_i18n($aipkit_mcp_card_review));
     } elseif ($aipkit_mcp_connected && $aipkit_mcp_paused) {
         $aipkit_mcp_card_attention = true;
         /* translators: %s: assistant names, such as "ChatGPT and Claude". */
@@ -88,7 +84,6 @@ if ($aipkit_mcp_unavailable) {
 // Settings renders the card in Connections and the pane in the AI Puffer Cloud panel's Website tab; a refresh
 // renders both, and the script takes each from the same response.
 $aipkit_mcp_pane_approvals = $aipkit_mcp_part !== 'card' ? \WPAICG\Mcp\Screens::pending_approvals() : [];
-$aipkit_mcp_pane_review = $aipkit_mcp_part !== 'card' ? count(\WPAICG\Mcp\Screens::needs_review()) : 0;
 ?>
 <?php if ($aipkit_mcp_part !== 'pane') : ?>
 <div id="aipkit_manage_website" class="aipkit_settings_part aipkit_settings_integration_group" data-aipkit-settings-autosave-exclude="true">
@@ -194,9 +189,8 @@ $aipkit_mcp_pane_review = $aipkit_mcp_part !== 'card' ? count(\WPAICG\Mcp\Screen
         'actor' => get_current_user_id(), 'users' => $aipkit_mcp_users,
         'server' => Store::config()['mcp_url'] ?? 'https://mcp.aipuffer.org/mcp',
         'usage' => admin_url('admin.php?page=wpaicg&aipkit_module=stats&aipkit_stats_tab=website'),
-        'approvals' => count($aipkit_mcp_pane_approvals), 'review' => $aipkit_mcp_pane_review,
+        'approvals' => count($aipkit_mcp_pane_approvals),
         'requestUrl' => $aipkit_mcp_pane_approvals ? Screens::request_url($aipkit_mcp_pane_approvals[0]['operation_id']) : '',
-        'reviewUrl' => $aipkit_mcp_pane_review ? Screens::review_url() : '',
         /* translators: %s: WordPress website address. */
         'prompt' => sprintf(__('Use AI Puffer to show the website name and address for %s. Do not change anything.', 'gpt3-ai-content-generator'), untrailingslashit(home_url())),
     ];

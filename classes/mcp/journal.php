@@ -7,8 +7,7 @@ if (!defined('ABSPATH')) { exit; }
 final class Journal
 {
     /**
-     * A finished row is kept this long after it finished (updated_at: completion, approval, expiry or the owner's
-     * review), and after confirmed bridge settlement for changes (reported_at). Unresolved, pending and
+     * A finished row is kept this long after it finished (updated_at: completion, approval or expiry), and after confirmed bridge settlement for changes (reported_at). Unresolved, pending and
      * unacknowledged changes remain held. Reads can expire without a settlement acknowledgement.
      */
     public const RETENTION_DAYS = 90;
@@ -183,20 +182,22 @@ final class Journal
     {
         global $wpdb;
         $table = Schema::table('operations');
-        $writes = Registry::write_names();
-        // Received rows have never run a handler and may simply be waiting for our lock.
-        // Only executing/unknown writes can require effect recovery.
-        // Only generated placeholders are interpolated; every tool name is a prepared value.
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared -- Uncached atomic journal/nonce state; table names are allowlisted by Schema and every external value is prepared.
-        $rows = $wpdb->get_results($wpdb->prepare("SELECT operation_id FROM $table WHERE operation_id != %s AND tool IN (" . implode(',', array_fill(0, count($writes), '%s')) . ") AND state IN ('executing', 'unknown') ORDER BY created_at, operation_id LIMIT 1", array_merge([$except], $writes)), ARRAY_A);
+        // Under the site lock, compare the persisted request, including uploads stripped of expiring URLs.
+        // Same-ID deliveries are handled before dispatch. A new ID must not replay an identical uncertain write.
+        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Both aliases use the same allowlisted journal table. WordPress 6.0 lacks %i. The operation ID is prepared.
+        $rows = $wpdb->get_results($wpdb->prepare("SELECT prior.operation_id FROM $table AS prior
+            JOIN $table AS incoming ON incoming.operation_id = %s AND prior.operation_id <> incoming.operation_id
+            WHERE prior.state IN ('executing', 'unknown') AND prior.tool = incoming.tool
+            AND (prior.intent_hash = incoming.intent_hash OR BINARY prior.args = BINARY incoming.args)
+            ORDER BY prior.created_at, prior.operation_id LIMIT 1", $except), ARRAY_A);
+        // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
         if ($wpdb->last_error !== '' || !is_array($rows)) {
             return Operations::error('write_check_unavailable', 'WordPress could not check its change history. Nothing ran and no action was charged. Reads still work. Ask the website owner to check database availability before trying a new change.');
         }
         if (!$rows) { return null; }
         $id = $rows[0]['operation_id'];
-        $response = Operations::error('previous_write_needs_review', 'An earlier website change needs the owner’s review. This request did not run and no action was charged. Reads still work. Do not retry changes until the owner checks the original operation in WordPress.');
+        $response = Operations::error('previous_write_needs_review', 'An identical change has no confirmed result. This request did not run. Check the original operation and read the affected item. Do not repeat the change. Independent work can continue.');
         $response['error']['blocking_operation_id'] = $id;
-        $response['error']['review_url'] = Screens::review_url();
         $response['operation_diagnostics'] = ['blocking_operation_id' => $id];
         return $response;
     }
@@ -226,7 +227,7 @@ final class Journal
                 $response['state'], $encoded, $response['state'] === 'pending_approval' ? time() + 900 : 0, time(), $id));
             if ($changed === 1) { return true; }
             // A lost acknowledgement is not a lost result. Retry only this save, never the handler,
-            // and never overwrite another terminal result or owner review.
+            // and never overwrite another terminal result.
             $row = self::get($id);
             if (!$row) { return false; }
             if ($row['state'] === $response['state'] && $row['response'] === $encoded) { return true; }
@@ -262,26 +263,7 @@ final class Journal
             'idempotency_conflict' => 'This operation ID belongs to a different request.',
         ];
         return ['state' => 'unknown', 'actions_used' => 0, 'error' => ['code' => $code,
-            'message' => ($messages[$code] ?? 'The original operation has no confirmed result.') . ' Do not repeat a website change; the website owner can inspect its local operation record.']];
-    }
-
-    /** A local owner decision is recorded separately from an automatic outcome. */
-    public static function resolve(array $row, array $response): bool
-    {
-        global $wpdb;
-        $table = Schema::table('operations');
-        $progress = Content::recorded_progress($row);
-        if ($progress !== null) {
-            if (($response['state'] ?? '') === 'failed' && Content::has_completed_items($row)) { return false; }
-            $progress['owner_reviewed'] = true;
-            $progress['owner_decision'] = $response['state'];
-            $response['result']['data_json'] = wp_json_encode($progress);
-        }
-        $response['owner_review'] = ['user_id' => get_current_user_id(), 'at' => time()];
-        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Uncached atomic journal/nonce state; table names are allowlisted by Schema and every external value is prepared.
-        return $wpdb->query($wpdb->prepare("UPDATE $table SET state = %s, response = %s, updated_at = %d
-            WHERE operation_id = %s AND state = %s AND state IN ('received', 'executing', 'unknown')", $response['state'], wp_json_encode($response), time(), $row['operation_id'], $row['state'])) === 1;
-        // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+            'message' => ($messages[$code] ?? 'The original operation has no confirmed result.') . ' Check the original operation and read the affected item before any dependent change. Do not repeat the request.']];
     }
 
     public static $lock_result = 'not_attempted';

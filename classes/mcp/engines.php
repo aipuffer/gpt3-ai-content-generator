@@ -93,7 +93,7 @@ final class Engines
     private const DELETE_KEYS = ['delete', 'trash', 'remove', 'force_delete'];
 
     /** What a generic change says when its plugin failed after it started: something may have changed. */
-    private const AFTER_START = 'The plugin reported an error after it started, so something may already have changed. Don’t send this change again: the site owner can check it in wp-admin, and get_operation shows the outcome.';
+    private const AFTER_START = 'The plugin reported an error after it started, so something may already have changed. Check get_operation and read the affected item. Do not repeat this change. Independent tasks can continue.';
 
     // Abilities ---------------------------------------------------------------------------------------------------
 
@@ -950,7 +950,7 @@ final class Engines
     /**
      * A REST answer: 2xx succeeded. An error before the route's callback (no such route, invalid arguments, no
      * permission) changed nothing. Any error once the callback started may have changed something (a plugin can save
-     * and then report a validation failure), so the outcome is unknown and the owner reviews it.
+     * and then report a validation failure), so the outcome stays unknown.
      */
     private static function rest_result(\WP_REST_Response $response, bool $started, \WP_REST_Request $request): array
     {

@@ -228,59 +228,6 @@
     color: #5f6b7a;
 }
 
-.aipkit_mcp_option {
-    margin: 12px 0 0;
-    padding: 0;
-    border: 0;
-}
-
-.aipkit_mcp_choice {
-    display: flex;
-    align-items: flex-start;
-    gap: 10px;
-    margin-top: 8px;
-    padding: 11px 12px;
-    border: 1px solid var(--aipkit-mcp-line);
-    border-radius: 8px;
-}
-
-.aipkit_mcp_choice:has(> input:checked) {
-    border-color: #b9c6ff;
-    background: #f4f6ff;
-}
-
-.aipkit_mcp_choice > span {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-width: 0;
-}
-
-.aipkit_mcp_choice .aipkit_mcp_meta {
-    margin: 0;
-}
-
-.aipkit_mcp_choice > input {
-    margin-top: 2px;
-}
-
-.aipkit_mcp_choice strong {
-    font-weight: 600;
-}
-
-.aipkit_mcp_candidates {
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-    margin-top: 8px;
-}
-
-.aipkit_mcp_confirm {
-    display: block;
-    margin-top: 14px;
-    color: var(--aipkit-mcp-muted);
-}
-
 /* Usage page: things that need the owner. */
 #aipkit_stats_container .aipkit_usage_attention {
     display: flex;

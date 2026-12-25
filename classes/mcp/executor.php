@@ -16,7 +16,6 @@ final class Executor
         add_action('wp_ajax_nopriv_aipkit_mcp_execute', [self::class, 'ajax']);
         add_action('admin_post_aipkit_mcp_confirm', [self::class, 'confirm']);
         add_action('admin_post_nopriv_aipkit_mcp_confirm', static function (): void { auth_redirect(); });
-        add_action('admin_post_aipkit_mcp_resolve', [self::class, 'resolve']);
     }
 
     public static function rest(\WP_REST_Request $request): \WP_REST_Response
@@ -237,8 +236,8 @@ final class Executor
         $notice = '';
         try {
             $grant = Store::grant($row['grant_id']);
-            if (($blocked = Journal::write_gate($id)) !== null) {
-                $notice = $blocked['error']['code'] === 'write_check_unavailable' ? 'write_check_unavailable' : 'review_first';
+            if ($decision !== 'decline' && ($blocked = Journal::write_gate($id)) !== null) {
+                $notice = $blocked['error']['code'] === 'write_check_unavailable' ? 'write_check_unavailable' : 'duplicate';
             } elseif (!Identity::active() || !$grant || $grant['state'] !== 'active'
                 || $row['instance_id'] !== Identity::registration()['instance_id']
                 || !Registry::allowed($row['tool'], $grant, json_decode((string) $row['args']))
@@ -263,61 +262,6 @@ final class Executor
             }
         } finally { Journal::unlock(); }
         // The page shows the recorded state: published, declined, expired, failed, or "couldn't confirm".
-        $back($notice);
-    }
-
-    /** Recovery makes no website change and cannot be approved by an assistant. */
-    public static function resolve(): void
-    {
-        $method = isset($_SERVER['REQUEST_METHOD']) && is_string($_SERVER['REQUEST_METHOD']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_METHOD'])) : '';
-        if ($method !== 'POST' || !\WPAICG\Cloud\Connection::allowed()) {
-            wp_die('You cannot review this operation.', '', ['response' => 403]);
-        }
-        $id = isset($_POST['operation_id']) && is_string($_POST['operation_id']) ? sanitize_text_field(wp_unslash($_POST['operation_id'])) : '';
-        check_admin_referer('aipkit_mcp_resolve_' . $id);
-        $back = static function (string $notice): void { wp_safe_redirect(Screens::review_url($notice)); exit; };
-        $config = Store::config();
-        if (!Identity::active()) { $back('connect'); }
-        if (!Journal::lock()) { $back('busy'); }
-        $notice = 'recorded';
-        try {
-            $row = Journal::get($id);
-            $decision = isset($_POST['decision']) && is_string($_POST['decision']) ? sanitize_key(wp_unslash($_POST['decision'])) : '';
-            $response = null;
-            if (!$row || $row['account_id'] !== $config['account_id'] || $row['site_id'] !== $config['site_id']
-                || !in_array($row['state'], ['received', 'executing', 'unknown'], true)) {
-                $notice = 'changed';
-            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Explicit attestation accepts only the exact unslashed literal yes; markup or other values must not become confirmation.
-            } elseif (!isset($_POST['confirm_reviewed']) || !is_string($_POST['confirm_reviewed']) || wp_unslash($_POST['confirm_reviewed']) !== 'yes') {
-                // Explicit owner attestation after reviewing the website, never inferred
-                // from a missing row, timeout, or failed delivery.
-                $notice = 'confirm_reviewed';
-            } elseif ($decision === 'not_run') {
-                // The lock rules out an executor still writing; the terminal row blocks every later delivery.
-                $response = ['state' => 'failed', 'actions_used' => 0, 'error' => ['code' => 'owner_confirmed_not_run', 'message' => 'The website owner confirmed that this operation did not run.']];
-            } elseif ($decision === 'succeeded') {
-                $post_id = isset($_POST['post_id']) ? absint($_POST['post_id']) : 0;
-                $post = get_post($post_id);
-                $args = json_decode($row['args']);
-                if (in_array($row['tool'], ['upload_media', 'upload_image_file', 'update_media', 'fill_media_text'], true) || !empty(Registry::get((string) $row['tool'])['generic'])) {
-                    // A generic change has no single post to point to; the owner's attestation is the record.
-                    $response = ['state' => 'succeeded', 'actions_used' => 1, 'result' => ['reviewed' => true]];
-                } elseif (!$post || !in_array($post->post_type, ['post', 'page'], true) || !current_user_can('edit_post', $post_id)
-                    || !in_array($row['tool'], ['create_draft', 'publish_content', 'update_content'], true)
-                    || ($row['tool'] === 'create_draft' && (int) $post->post_author !== (int) $row['acting_user'])
-                    || ($row['tool'] === 'create_draft' && $post->post_type !== ($args->post_type ?? 'post'))
-                    || ($row['tool'] === 'publish_content' && ($post->ID !== ($args->id ?? null)
-                        || !in_array($post->post_status, isset($args->publish_at) ? ['future', 'publish'] : ['publish'], true)))
-                    || ($row['tool'] === 'update_content' && $post->ID !== ($args->id ?? null))) {
-                    $notice = 'pick_post';
-                } else {
-                    $response = ['state' => 'succeeded', 'actions_used' => 1, 'result' => ['id' => $post_id, 'status' => $post->post_status, 'version' => Operations::version($post)]];
-                }
-            } else {
-                $notice = 'invalid';
-            }
-            if ($response !== null && !Journal::resolve($row, $response)) { $notice = 'changed'; }
-        } finally { Journal::unlock(); }
         $back($notice);
     }
 }

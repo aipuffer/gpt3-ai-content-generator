@@ -47,11 +47,10 @@ final class Activity
         $table = Schema::table('operations');
         $writes = Registry::write_names();
         $in = implode(',', array_fill(0, count($writes), '%s'));
-        $stale = time() - Screens::STALE_AFTER;
         // Conditions are built from generated placeholders only; every value below is prepared.
         $change = "tool IN ($in)";
-        $attention = "((state = 'pending_approval' AND expires_at > %d) OR (tool IN ($in) AND (state = 'unknown' OR (state IN ('received', 'executing') AND updated_at <= %d))))";
-        $attention_values = array_merge([time()], $writes, [$stale]);
+        $attention = "(state = 'pending_approval' AND expires_at > %d)";
+        $attention_values = [time()];
         $where = "tool <> '' AND state <> 'fenced'";
         $values = [];
         if ($since > 0) {
@@ -99,15 +98,11 @@ final class Activity
         $response = is_array($response) ? $response : [];
         $state = $row['state'];
         if ($state === 'pending_approval' && (int) $row['expires_at'] <= time()) { $state = 'expired'; }
-        $interrupted = in_array($state, ['received', 'executing', 'unknown'], true);
         $post = self::post($row['tool'], $args, $response);
         $subject = self::subject($row['tool'], $args, $post);
         $user = get_userdata((int) $row['acting_user']);
         $links = [];
         if ($state === 'pending_approval' && Registry::can_approve($row)) { $links[] = ['review', __('Review', 'gpt3-ai-content-generator'), Screens::request_url($row['operation_id'])]; }
-        if ($interrupted && Registry::is_write($row['tool']) && ($state === 'unknown' || (int) $row['updated_at'] <= time() - Screens::STALE_AFTER)) {
-            $links[] = ['review', __('Review', 'gpt3-ai-content-generator'), Screens::review_url()];
-        }
         if ($post && current_user_can('read_post', $post->ID)) {
             if ($post->post_status === 'publish') { $links[] = ['view', __('View post', 'gpt3-ai-content-generator'), get_permalink($post)]; }
             if (current_user_can('edit_post', $post->ID)) { $links[] = ['edit', __('Open in editor', 'gpt3-ai-content-generator'), get_edit_post_link($post->ID, 'raw')]; }
@@ -149,7 +144,7 @@ final class Activity
                 ? __('WordPress could not acquire its execution lock because the database lock query failed. Nothing ran and no action was charged.', 'gpt3-ai-content-generator')
                 : __('The website was busy and this request did not run. No action was charged. Let the current request finish before starting another.', 'gpt3-ai-content-generator');
         } elseif ($code === 'previous_write_needs_review') {
-            $message = __('This request did not run. Check the earlier change in WordPress before allowing another change. Reads are still available.', 'gpt3-ai-content-generator');
+            $message = __('This request did not run because an earlier change was unconfirmed. Ask your assistant to check the original result.', 'gpt3-ai-content-generator');
         } elseif (in_array($code, ['gutenberg_failed', 'elementor_conflict', 'elementor_change_unconfirmed'], true)) {
             if (($response['state'] ?? '') === 'unknown' || $code === 'elementor_change_unconfirmed') {
                 $message = __('The save is unconfirmed. Check the original operation and inspect the document before making another change.', 'gpt3-ai-content-generator');
@@ -166,7 +161,7 @@ final class Activity
             && $diagnostic['rest_status'] >= 100 && $diagnostic['rest_status'] <= 599
             && in_array($diagnostic['rest_code'] ?? '', ['rest_no_route', 'rest_invalid_param', 'rest_missing_callback_param', 'rest_forbidden', 'rest_forbidden_context', 'rest_not_logged_in', 'rest_invalid_page_number', 'other'], true)) {
             /* translators: 1: REST HTTP status, 2: fixed REST reason code. */
-            $message = sprintf(__('REST request refused: HTTP %1$d, %2$s. ', 'gpt3-ai-content-generator'), $diagnostic['rest_status'], $diagnostic['rest_code']);
+            $message = sprintf(__('REST response: HTTP %1$d, %2$s. ', 'gpt3-ai-content-generator'), $diagnostic['rest_status'], $diagnostic['rest_code']);
             $message .= $diagnostic['rest_code'] === 'rest_no_route'
                 ? __('This path or method is not registered. Ask the assistant to discover the exact route before trying again.', 'gpt3-ai-content-generator')
                 : (($diagnostic['rest_phase'] ?? '') === 'callback'
@@ -334,7 +329,7 @@ final class Activity
     private static function pill(string $tool, string $state): array
     {
         if (in_array($state, ['received', 'executing', 'unknown'], true)) {
-            return Registry::is_write($tool) ? ['label' => __('Needs review', 'gpt3-ai-content-generator'), 'tone' => 'warn'] : ['label' => __('Not completed', 'gpt3-ai-content-generator'), 'tone' => 'grey'];
+            return Registry::is_write($tool) ? ['label' => __('Unconfirmed', 'gpt3-ai-content-generator'), 'tone' => 'warn'] : ['label' => __('Not completed', 'gpt3-ai-content-generator'), 'tone' => 'grey'];
         }
         $pills = [
             'pending_approval' => [__('Needs approval', 'gpt3-ai-content-generator'), 'warn'],
