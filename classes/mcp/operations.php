@@ -787,8 +787,8 @@ final class Operations
             || (isset($file->mime_type) && (!is_string($file->mime_type) || strlen($file->mime_type) > 100))) {
             return self::error('invalid_input');
         }
-        return self::upload_media((object) ['url' => $file->download_url,
-            'title' => $args->title ?? '', 'alt_text' => $args->alt_text ?? '']);
+        return self::import_image((object) ['url' => $file->download_url,
+            'title' => $args->title ?? '', 'alt_text' => $args->alt_text ?? ''], $file->file_name ?? '');
     }
 
     /** Public HTTPS raster images only; safe redirects, bounded download, content sniffing and native WP upload checks. */
@@ -876,6 +876,29 @@ final class Operations
 
     public static function upload_media(object $args): array
     {
+        return self::import_image($args, null);
+    }
+
+    /** Null denotes a public URL. Never derive a name from an attachment's temporary download link. */
+    private static function image_filename(?string $original, string $title, array $url, string $extension): string
+    {
+        $names = [$original ?? '', $title];
+        if ($original === null && !isset($url['query'])) {
+            $leaf = rawurldecode(basename($url['path'] ?? ''));
+            if (preg_match('/^(?![a-f0-9-]{24,}\.)[^?&#%]+\.(?:jpe?g|png|gif|webp)$/iD', $leaf)) { $names[] = $leaf; }
+        }
+        foreach ($names as $name) {
+            if ($name === '' || preg_match('~[/\\\\\x00-\x1f\x7f]~', $name)) { continue; }
+            $stem = preg_replace('/(?:\.(?:jpe?g|png|gif|webp))+$/iD', '', trim($name));
+            if (trim($stem, '.-_ ') === '') { continue; }
+            $filename = sanitize_file_name($stem . '.' . $extension);
+            if (strlen($filename) <= 210 && substr($filename, -strlen($extension) - 1) === '.' . $extension) { return $filename; }
+        }
+        return 'image.' . $extension;
+    }
+
+    private static function import_image(object $args, ?string $original): array
+    {
         if (!current_user_can('upload_files')) { return self::error('permission_denied'); }
         if (!is_string($args->url ?? null) || strlen($args->url) > 8192
             || !is_string($args->title ?? '') || mb_strlen($args->title ?? '') > 300
@@ -899,7 +922,7 @@ final class Operations
             if (!$bytes || $bytes > $max || !$size || !isset($types[$size['mime'] ?? ''])
                 || $size[0] < 1 || $size[1] < 1 || $size[0] * $size[1] > 40000000) { return self::error('invalid_image'); }
             $title = sanitize_text_field($args->title ?? '');
-            $name = sanitize_file_name(($title !== '' ? $title : 'image') . '.' . $types[$size['mime']]);
+            $name = self::image_filename($original, $title, $parts, $types[$size['mime']]);
             $check = wp_check_filetype_and_ext($tmp, $name, get_allowed_mime_types());
             if (($check['type'] ?? '') !== $size['mime']) { return self::error('invalid_image'); }
             self::$mutation_started = true;
