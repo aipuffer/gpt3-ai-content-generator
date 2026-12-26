@@ -7,7 +7,7 @@
  * So the rules are conservative:
  * - every change needs the publish scope (it may publish) and follows the owner's selected approval policy (Registry);
  * - a change that may delete is marked destructive, for reporting and the Standard approval preview;
- * - Guard refuses blocked domains and batch requests by name before anything runs;
+ * - Guard blocks protected domains and generic batches. ProductBatch permits only scoped item updates.
  * - content goes through the same rules as create_draft: no scripts, comments, blocks, shortcodes or protected
  *   metadata in the request, and WordPress filters saved HTML as for a user without unfiltered_html;
  * - an error after the plugin's callback started is an unknown outcome, never "nothing changed".
@@ -20,6 +20,8 @@
 namespace WPAICG\Mcp;
 
 if (!defined('ABSPATH')) { exit; }
+
+require_once __DIR__ . '/product-batch.php';
 
 final class Engines
 {
@@ -756,6 +758,32 @@ final class Engines
         $route = self::route($args);
         $query = self::query($args);
         if ($route === null || $query === null) { return Operations::error('invalid_input'); }
+        if ($route === '/wp-site-health/v1' || Guard::health_test($route)) {
+            if (array_diff(array_keys($query), ['_fields'])) { return Operations::error('blocked_route'); }
+            if (!current_user_can('view_site_health_checks')) { return Operations::error('permission_denied'); }
+            if ($route === '/wp-site-health/v1') {
+                $routes = [];
+                foreach (rest_get_server()->get_routes() as $path => $handlers) {
+                    if (!Guard::health_test($path)) { continue; }
+                    foreach ($handlers as $handler) {
+                        if (!empty($handler['methods']['GET'])) { $routes[$path] = ['methods' => ['GET']]; }
+                    }
+                }
+                return self::ok(['status' => 200, 'data_json' => wp_json_encode(['routes' => $routes])]);
+            }
+            $request = new \WP_REST_Request('GET', $route);
+            $response = rest_do_request($request);
+            if ($response->is_error()) { return self::rest_result($response, false, $request); }
+            $data = $response->get_data();
+            if (!is_array($data) || !in_array($data['status'] ?? '', ['good', 'recommended', 'critical'], true)) {
+                return Operations::error('invalid_response');
+            }
+            // Descriptions and action links may include local paths, debug data and admin URLs.
+            return self::ok(['status' => $response->get_status(), 'data_json' => wp_json_encode([
+                'test' => basename($route), 'status' => $data['status'],
+                'label' => is_string($data['label'] ?? null) ? wp_strip_all_tags($data['label']) : '',
+            ])]);
+        }
         if (!Guard::allows_rest('GET', $route)) { return Operations::error('blocked_route'); }
         $request = new \WP_REST_Request('GET', $route);
         $request->set_query_params($query);
@@ -847,7 +875,12 @@ final class Engines
         if ($route === null || $query === null || !in_array($method, self::METHODS, true) || $body === false || ($body !== null && !is_array($body))) {
             return Operations::error('invalid_input');
         }
-        if (!Guard::allows_rest($method, $route)) { return Operations::error('blocked_route'); }
+        if (!Guard::allows_rest($method, $route)) {
+            $products = $method === 'POST' && ProductBatch::matches($route) && ProductBatch::valid($args, $query);
+            if (!$products && !Guard::template_subject($method, $route, $query, $body ?? [])) {
+                return Operations::error('blocked_route');
+            }
+        }
         $unsafe = self::unsafe_content($query, 'query') ?? self::unsafe_content($body, 'body');
         if ($unsafe) {
             if (preg_match('~^/wp/v2/(posts|pages|media|categories|tags)(/[0-9]{1,10})?$~D', $route)) { $unsafe['operation_diagnostics']['rest_route'] = $route; }
@@ -882,13 +915,17 @@ final class Engines
         return ['state' => 'pending_approval', 'actions_used' => 0, 'preview' => ['kind' => 'rest',
             'title' => $request->get_method() . ' ' . $request->get_route() . ($query ? '?' . http_build_query($query) : ''),
             'risk' => (string) self::risk('write_rest_route', $args),
-            'input' => self::excerpt(self::decoded($args, 'body_json'))]];
+            'input' => ProductBatch::matches($request->get_route())
+                ? wp_json_encode($request->get_json_params(), JSON_PRETTY_PRINT) : self::excerpt(self::decoded($args, 'body_json'))]];
     }
 
     public static function write_rest_route(object $args): array
     {
         $request = self::check_rest($args);
         if (is_array($request)) { return $request; }
+        if (ProductBatch::matches($request->get_route())) {
+            return self::filtered_change(static function () use ($request) { return ProductBatch::run($request); });
+        }
         // The dispatch filter runs after the route's argument and permission checks, right before its callback.
         $entered = false;
         $intercepted = false;

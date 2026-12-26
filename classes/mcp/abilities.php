@@ -7,6 +7,8 @@ namespace WPAICG\Mcp;
 
 if (!defined('ABSPATH')) { exit; }
 
+require_once __DIR__ . '/site-editor.php';
+
 final class Abilities
 {
     public const CATEGORY = 'ai-puffer';
@@ -24,6 +26,7 @@ final class Abilities
         add_filter('aipkit_mcp_ability_content_error', [Content::class, 'pagelayer_preflight'], 20, 3);
         add_filter('aipkit_mcp_ability_result', [Chatbots::class, 'dispatch'], 10, 4);
         add_filter('aipkit_mcp_ability_result', [ProductSales::class, 'dispatch'], 10, 4);
+        add_filter('aipkit_mcp_ability_result', [SiteEditor::class, 'dispatch'], 10, 4);
         add_filter('aipkit_mcp_ability_result', [CacheSettings::class, 'dispatch'], 10, 4);
         add_filter('aipkit_mcp_ability_result', [ContactForm7::class, 'dispatch'], 10, 4);
         add_filter('aipkit_mcp_ability_result', [UpdraftPlus::class, 'dispatch'], 10, 4);
@@ -102,6 +105,7 @@ final class Abilities
             ]);
         }
         ProductSales::register();
+        SiteEditor::register();
         CacheSettings::register();
         ContactForm7::register();
         UpdraftPlus::register();

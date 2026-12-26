@@ -1761,7 +1761,7 @@ final class Content
     }
 
     /** Locate native parser nodes without serializing untouched blocks or their arbitrary attributes. */
-    private static function block_ranges(string $content): array
+    public static function block_ranges(string $content): array
     {
         $nodes = [];
         $visit = static function (array $blocks, array $parent = []) use (&$visit, &$nodes): void {
@@ -1817,7 +1817,7 @@ final class Content
     }
 
     /** Insert beside parsed children. Never reconstruct the parent, its attributes or its citation. */
-    private static function insertion_point(array $range, array $ranges, bool $before): int
+    public static function insertion_point(array $range, array $ranges, bool $before): int
     {
         $block = $range['block'];
         $type = substr($block['blockName'], 5);

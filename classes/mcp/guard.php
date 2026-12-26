@@ -34,10 +34,8 @@ final class Guard
     private const BLOCKED_WORDS = ['user', 'users', 'role', 'roles', 'capability',
         'capabilities', 'plugin', 'plugins', 'theme', 'themes', 'file', 'files', 'code', 'sql', 'database'];
 
-    /** REST namespaces and routes no call may reach: this plugin's own, batch and bulk routes anywhere (one request
-     *  carrying many creates, updates and deletes: the core /batch/v1 and plugin ones such as WooCommerce's
-     *  /wc/v3/products/batch), abilities (they have their own tools), site health, the outbound oEmbed proxy and
-     *  application passwords. */
+    /** Excluded from generic REST dispatch. Engines handles selected Site Health reads separately.
+     *  ProductBatch translates validated WooCommerce updates into individual writes. */
     private const BLOCKED_ROUTES = ['#^/aipkit(/|$)#', '#(^|/)(batch|bulk)(/|$)#', '#^/wp-abilities/#', '#^/wp-site-health/#',
         '#^/oembed/1\.0/proxy#', '#/application-passwords(/|$)#',
         // Hostinger registers this credential rotation as a GET.
@@ -65,6 +63,39 @@ final class Guard
         if ($name === 'greenshift/add-plugin-variables' && $category === 'greenshift') { return true; }
         $words = preg_split('/[\/_-]+/', strtolower($name . '/' . $category), -1, PREG_SPLIT_NO_EMPTY);
         return !array_intersect($words, array_merge(self::BLOCKED_WORDS, self::COMPOSITE_WORDS));
+    }
+
+    /** Direct reads only. Keep the namespace closed to embeds and arbitrary tests. */
+    public static function health_test(string $route): bool
+    {
+        return (bool) preg_match('~^/wp-site-health/v1/tests/(https-status|page-cache|background-updates|dotorg-communication)$~D', $route);
+    }
+
+    /** A registered plugin mail subject is not a Site Editor template. No layout, markup or arbitrary settings. */
+    public static function template_subject(string $method, string $route, array $query, array $body): bool
+    {
+        if (!in_array($method, ['POST', 'PATCH', 'PUT'], true) || $query || array_keys($body) !== ['subject']
+            || !is_string($body['subject']) || trim($body['subject']) === '' || strlen($body['subject']) > 255
+            || preg_match('/[<>\x00-\x1f]/', $body['subject'])
+            || !preg_match('~^/([a-z0-9-]+)/v[1-9][0-9]*/templates/([a-zA-Z0-9_-]+)$~D', $route, $parts)
+            || in_array($parts[1], ['wp', 'wc'], true)
+            || !self::allows_rest($method, str_replace('/templates/', '/subject/', $route))) { return false; }
+        $handler = self::route_handler($method, $route);
+        return ($handler['args']['subject']['type'] ?? '') === 'string'
+            && ($handler['permission_callback'] ?? null) !== '__return_true'
+            && is_callable($handler['permission_callback'] ?? null) && current_user_can('manage_options');
+    }
+
+    /** Inspect the first matching method in WordPress registration order without invoking it. */
+    public static function route_handler(string $method, string $route): array
+    {
+        foreach (rest_get_server()->get_routes() as $pattern => $handlers) {
+            if (!preg_match('~^' . str_replace('~', '\\~', $pattern) . '$~iD', $route)) { continue; }
+            foreach ($handlers as $handler) {
+                if (!empty($handler['methods'][$method])) { return $handler; }
+            }
+        }
+        return [];
     }
 
     /** A REST call may run unless its route is blocked, or it changes something under a blocked segment. */

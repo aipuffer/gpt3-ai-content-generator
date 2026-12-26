@@ -4,7 +4,7 @@ Tags: mcp, chatgpt, claude, chatbot, ai
 Requires at least: 6.0
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 2.5.47
+Stable tag: 2.5.48
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,16 +136,17 @@ The free edition's original JavaScript and CSS, build tools and instructions are
 
 == Upgrade Notice ==
 
-= 2.5.47 =
-Images uploaded by assistants now keep their original filenames when available.
+= 2.5.48 =
+Update WooCommerce prices and stock in groups and check WordPress Site Health with your assistant.
 
 == Changelog ==
+
+= 2.5.48 =
+* Edit block theme headers, footers, templates and global styles with your assistant and undo the last change to each.
+* Added WooCommerce price and stock updates with individual results, selected Site Health checks and support for editing email subjects.
 
 = 2.5.47 =
 * Improved image filenames for assistant uploads and URL imports, and prevented duplicate image extensions.
 
 = 2.5.46 =
 * Improved WordPress command help, list filters, taxonomy support and database reports.
-
-= 2.5.45 =
-* Assistants can check uncertain changes and continue independent work without a dashboard review.

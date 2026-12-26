@@ -186,6 +186,8 @@ final class Executor
                 $response = Operations::error('site_not_authorized');
             } elseif (Registry::is_write($body->tool) && !empty(get_option('aipkit_mcp_settings', [])['paused'])) {
                 $response = Operations::error('site_paused');
+            } elseif ($body->tool === 'write_rest_route' && !ProductBatch::funded($body->args, $body->max_actions ?? null)) {
+                $response = Operations::error('blocked_route');
             } elseif (Registry::is_write($body->tool) && ($blocked = Journal::write_gate($body->operation_id)) !== null) {
                 $response = $blocked;
             } else {
