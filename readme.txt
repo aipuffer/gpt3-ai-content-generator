@@ -4,7 +4,7 @@ Tags: mcp, chatgpt, claude, chatbot, ai
 Requires at least: 6.0
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 2.5.48
+Stable tag: 2.5.49
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,10 +136,14 @@ The free edition's original JavaScript and CSS, build tools and instructions are
 
 == Upgrade Notice ==
 
-= 2.5.48 =
-Update WooCommerce prices and stock in groups and check WordPress Site Health with your assistant.
+= 2.5.49 =
+Ask your assistant for specific WordPress fields and more flexible database reports.
 
 == Changelog ==
+
+= 2.5.49 =
+* Filter posts by author, year or month, sort results and skip posts with WP-CLI. Added field selection, more SQL functions and clearer errors.
+* Manage supported custom posts and clear LiteSpeed Cache for one URL or the whole site.
 
 = 2.5.48 =
 * Edit block theme headers, footers, templates and global styles with your assistant and undo the last change to each.
@@ -147,6 +151,3 @@ Update WooCommerce prices and stock in groups and check WordPress Site Health wi
 
 = 2.5.47 =
 * Improved image filenames for assistant uploads and URL imports, and prevented duplicate image extensions.
-
-= 2.5.46 =
-* Improved WordPress command help, list filters, taxonomy support and database reports.

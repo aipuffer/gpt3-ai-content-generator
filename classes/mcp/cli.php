@@ -8,10 +8,12 @@ if (!defined('ABSPATH')) { exit; }
 final class CliRefusal extends \InvalidArgumentException
 {
     public string $reason;
+    public ?string $sql_function;
 
-    public function __construct(string $reason, string $message)
+    public function __construct(string $reason, string $message, ?string $sql_function = null)
     {
         $this->reason = $reason;
+        $this->sql_function = $sql_function;
         parent::__construct($message);
     }
 }
@@ -59,6 +61,35 @@ final class Cli
 
     private const READ = 'ai-puffer/wp-cli-read';
     private const WRITE = 'ai-puffer/wp-cli-write';
+    // Project only fields the authorized handler already returned. Never fetch raw objects here.
+    private const FIELD_READS = ['post get', 'term get', 'plugin get', 'theme get', 'user get',
+        'theme mod get', 'core check-update', 'plugin auto-updates status'];
+    private const FIELD_ALIASES = [
+        'post' => ['ID' => 'id', 'post_title' => 'title', 'post_type' => 'type', 'post_content' => 'content',
+            'post_name' => 'slug', 'post_excerpt' => 'excerpt', 'post_status' => 'status', 'post_date_gmt' => 'publication_date_gmt'],
+        'term' => ['term_id' => 'id'],
+        'core' => ['version' => 'available_version'],
+        'plugin search' => ['slug' => 'name'],
+        'theme mod' => ['key' => 'name'],
+        'comment' => ['comment_ID' => 'id', 'comment_post_ID' => 'post_id', 'comment_author' => 'author', 'comment_content' => 'content'],
+        'option' => ['option_name' => 'name', 'option_value' => 'value'],
+        'role' => ['display_name' => 'label'],
+        // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key, WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- Output field aliases only. No metadata query is built here.
+        'user meta' => ['meta_key' => 'name', 'meta_value' => 'values'],
+        'user' => ['ID' => 'id', 'user_login' => 'login', 'user_email' => 'email', 'user_registered' => 'registered'],
+    ];
+
+    // Bounds also form the exhaustive function allowlist for the SQL emitter.
+    private const SQL_FUNCTIONS = [
+        'COUNT' => 1, 'SUM' => 1, 'AVG' => 1, 'MIN' => 1, 'MAX' => 1, 'LOWER' => 1, 'UPPER' => 1,
+        'LENGTH' => 1, 'CHAR_LENGTH' => 1, 'COALESCE' => [1, 20], 'IFNULL' => 2, 'ABS' => 1,
+        'ROUND' => [1, 2], 'CONCAT' => [1, 20], 'DATE' => 1, 'YEAR' => 1, 'MONTH' => 1,
+        'LEFT' => 2, 'RIGHT' => 2, 'SUBSTRING' => [2, 3], 'SUBSTR' => [2, 3],
+        'TRIM' => 1, 'LTRIM' => 1, 'RTRIM' => 1, 'DAY' => 1, 'DAYOFMONTH' => 1, 'HOUR' => 1,
+        'MINUTE' => 1, 'SECOND' => 1, 'QUARTER' => 1, 'FLOOR' => 1, 'CEIL' => 1, 'CEILING' => 1,
+        'NULLIF' => 2, 'DATEDIFF' => 2,
+    ];
+
     /** Command => [read, capability, minimum/maximum positional arguments, accepted flags]. */
     private const NATIVE = [
         'plugin status' => [true, 'activate_plugins', 0, 1, []],
@@ -125,7 +156,7 @@ final class Cli
         'cache type' => [true, 'manage_options', 0, 0, []],
         'cache flush' => [false, 'manage_options', 0, 0, []],
         'cache purge' => [false, 'manage_options', 0, 0, []],
-        'litespeed-purge' => [false, 'manage_options', 0, 0, []],
+        'litespeed-purge' => [false, 'manage_options', 0, 2, []],
         'elementor flush-css' => [false, 'manage_options', 0, 0, []],
         'elementor flush_css' => [false, 'manage_options', 0, 0, []],
         'rocket clean' => [false, 'manage_options', 0, 0, []],
@@ -188,7 +219,7 @@ final class Cli
         'sidebar list' => [true, 'edit_theme_options', 0, 0, []],
         'widget list' => [true, 'edit_theme_options', 1, 1, []],
     ];
-    private const HELP = 'WP-CLI-compatible commands run through WordPress APIs, without shell access or a WP-CLI binary. Use wp help COMMAND for specific syntax. The wp prefix is optional. In full help, additional_commands lists exact native command names, permissions, positional argument counts and flags; flags lists content/media/term adapters. One command per child operation. Use start_fleet_job for ordered background commands across explicit connected sites, get_fleet_job for progress, and cancel_fleet_job to stop commands not yet started. JSON is default; ids/count apply to returned list pages. Post creates are drafts. Ordinary post commands support posts/pages only; for custom types use the actual rest_route from wp post-type list, or inspect the plugin REST namespace index. Read a post/media version before editing and pass --expected-version. Publication is separate from content edits. Settings values are literal strings by default. On option add/update/patch and theme mod set, --format=json decodes the input value; use --format=plaintext for literal text. Example: wp option patch update my_option layout color green --format=plaintext. db query SELECT/COUNT uses the read ability; INSERT/UPDATE/DELETE uses the write ability. Database reads support single tables or up to four INNER/LEFT joined tables, COUNT/SUM/AVG/MIN/MAX, selected pure functions, OR/IN/BETWEEN and expressions. Use wp db columns TABLE to discover custom-plugin columns. Joins use authorized/redacted snapshots capped at 1000 rows/table and 4 MiB; narrow single-table reads for larger data. Core changes use typed WordPress APIs. Custom-table INSERT/UPDATE/DELETE uses atomic InnoDB batches of at most 100 matching rows; WHERE is required, and optional --expected-count binds the match count. No DDL, credentials, connection-control tables, filesystem SQL or executable functions. Search-replace --dry-run uses the read ability; live changes use the write ability. Configuration inspection returns non-secret flags only. Unlisted commands are not implemented.';
+    private const HELP = 'WP-CLI-compatible commands run through WordPress APIs, without shell access or a WP-CLI binary. Use wp help COMMAND for specific syntax. The wp prefix is optional. In full help, additional_commands lists exact native command names, permissions, positional argument counts and flags; flags lists content/media/term adapters. One command per child operation. Use start_fleet_job for ordered background commands across explicit connected sites, get_fleet_job for progress, and cancel_fleet_job to stop commands not yet started. Use --field=KEY or --fields=KEY,KEY on lists, post/term/user/plugin/theme get, theme mod get, core check-update, plugin search, plugin auto-updates status and media image-size. JSON is default; ids/count apply to returned list pages. Post creates are drafts. Use wp post-type list to check cli_content before editing a custom type. For other types discover the owning plugin’s native operation or registered route. Read a post/media version before editing and pass --expected-version. Publication is separate from content edits. Settings values are literal strings by default. On option add/update/patch and theme mod set, --format=json decodes the input value; use --format=plaintext for literal text. Example: wp option patch update my_option layout color green --format=plaintext. db query SELECT/COUNT uses the read ability; INSERT/UPDATE/DELETE uses the write ability. Database reads support single tables or up to four INNER/LEFT joined tables, COUNT/SUM/AVG/MIN/MAX, selected pure functions (see wp help db query), OR/IN/BETWEEN and expressions. Use wp db columns TABLE to discover custom-plugin columns. Joins use authorized/redacted snapshots capped at 1000 rows/table and 4 MiB; narrow single-table reads for larger data. Core changes use typed WordPress APIs. Custom-table INSERT/UPDATE/DELETE uses atomic InnoDB batches of at most 100 matching rows; WHERE is required, and optional --expected-count binds the match count. No DDL, credentials, connection-control tables, filesystem SQL or executable functions. Search-replace --dry-run uses the read ability; live changes use the write ability. Configuration inspection returns non-secret flags only. Unlisted commands are not implemented.';
 
     public static function register_abilities(): void
     {
@@ -203,7 +234,7 @@ final class Cli
                 'category' => Abilities::CATEGORY,
                 'input_schema' => ['type' => 'object', 'properties' => ['command' => [
                     'type' => 'string', 'minLength' => 1, 'maxLength' => 12000,
-                    'description' => 'One complete command starting with wp. The wp prefix is optional. Use wp help COMMAND via ai-puffer/wp-cli-read for syntax. Match the exact subcommand, positional count and allowed flags. For large reads, filter by ID ranges and select only needed columns. A small LIMIT alone may still scan too many source rows. Normal WP-CLI flags are not automatically supported. Ordinary post commands support posts/pages only; discover custom-type REST routes with wp post-type list. Use --fields on supported lists only. JSON is the default output. ' . ($read ? 'Read-only commands only. Examples: wp plugin list; wp plugin search rank-math; wp help.' : 'Website changes only. Example: wp plugin install seo-by-rank-math --activate. Read help with ai-puffer/wp-cli-read.'),
+                    'description' => 'One complete command starting with wp. The wp prefix is optional. Use wp help COMMAND via ai-puffer/wp-cli-read for syntax. Match the exact subcommand, positional count and allowed flags. For large reads, filter by ID ranges and select only needed columns. A small LIMIT alone may still scan too many source rows. Normal WP-CLI flags are not automatically supported. Use wp post-type list to check cli_content and native routes. For protected metadata prefer the owning plugin. Never add --force automatically. Use --field or --fields on supported lists and post, term, user, plugin or theme get. JSON is the default output. ' . ($read ? 'Read-only commands only. Examples: wp plugin list; wp plugin search rank-math; wp help.' : 'Website changes only. Example: wp plugin install seo-by-rank-math --activate. Read help with ai-puffer/wp-cli-read.'),
                     'examples' => $read ? ['wp plugin list --status=active --fields=name,version', 'wp plugin search rank-math', 'wp help plugin list'] : ['wp plugin install seo-by-rank-math --activate'],
                 ]], 'required' => ['command'], 'additionalProperties' => false],
                 // These commands belong to the assistant connection, not the core REST runner.
@@ -263,12 +294,24 @@ final class Cli
             $key = $parts[0];
             if (isset($flags[$key]) || !preg_match('/^[a-z][a-zA-Z0-9_-]*$/D', $key)) { throw new CliRefusal('invalid_or_duplicate_flag', 'Invalid or duplicate flag.'); }
             if (in_array($key, ['porcelain', 'force', 'activate', 'deactivate', 'skip-delete', 'dry-run'], true)) {
-                if (count($parts) !== 1) { throw new CliRefusal('unexpected_flag_value', 'Use boolean flags without a value.'); }
+                if (count($parts) !== 1 && !($key === 'porcelain' && $parts[1] === 'id' && array_slice($words, 0, 2) === ['media', 'import'])) {
+                    throw new CliRefusal('unexpected_flag_value', 'Use boolean flags without a value.');
+                }
                 $flags[$key] = true;
             }
             elseif (count($parts) === 2) { $flags[$key] = $parts[1]; }
             elseif (isset($tokens[$index + 1]) && strncmp($tokens[$index + 1], '--', 2) !== 0) { $flags[$key] = $tokens[++$index]; }
-            else { throw new CliRefusal('missing_flag_value', 'This flag needs a value. Use --flag=value.'); }
+            else {
+                // A bare unsupported switch (e.g. --all) must never invite a retry with an invented value.
+                $prefix = implode(' ', array_slice($words, 0, 2));
+                $known = self::NATIVE[implode(' ', array_slice($words, 0, 3))][4] ?? self::NATIVE[$prefix][4] ?? [];
+                if (!in_array($key, $known, true) && !in_array($key, ['format', 'field', 'fields', 'expected-version', 'status', 'update',
+                    's', 'post_type', 'post_status', 'paged', 'posts_per_page', 'author', 'year', 'monthnum', 'orderby', 'order', 'offset', 'post_title', 'post_content', 'post_excerpt', 'post_name',
+                    'post_category', 'tags_input', 'featured_media', 'publish-at', 'title', 'alt', 'search', 'page', 'number', 'name', 'slug', 'description', 'parent'], true)) {
+                    throw new CliRefusal('unsupported_flag', 'Unsupported switch. Check wp help for supported flags.');
+                }
+                throw new CliRefusal('missing_flag_value', 'This flag needs a value. Use --flag=value.');
+            }
         }
         $porcelain = $flags['porcelain'] ?? false; unset($flags['porcelain']);
         $input_format = $flags['format'] ?? null;
@@ -291,9 +334,9 @@ final class Cli
         if (isset($flags['fields']) || isset($flags['field'])) {
             $single = isset($flags['field']);
             $fields = explode(',', $flags['field'] ?? $flags['fields']);
-            if ((($words[1] ?? '') !== 'list' && ($words[2] ?? '') !== 'list') || ($single && (isset($flags['fields']) || count($fields) !== 1)) || $format !== 'json'
+            if (count(array_unique($fields)) !== count($fields) || ($single && (isset($flags['fields']) || count($fields) !== 1)) || $format !== 'json'
                 || !preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*(,[a-zA-Z_][a-zA-Z0-9_]*){0,29}$/D', implode(',', $fields))) {
-                throw new CliRefusal('unsupported_flag', 'Use --field=KEY or --fields=KEY,KEY with a supported list.');
+                throw new CliRefusal('unsupported_flag', 'Use --field=KEY or --fields=KEY,KEY on a supported list or get command with JSON output.');
             }
             unset($flags['fields'], $flags['field']);
         }
@@ -334,6 +377,29 @@ final class Cli
             } elseif ($action === 'list' && count($words) === 2) {
                 $tool = 'search_content';
                 $consume(['s' => 'query', 'post_type' => 'post_type', 'post_status' => 'status', 'paged' => 'page', 'posts_per_page' => 'per_page']);
+                foreach (['author' => 2147483647, 'year' => 9999, 'monthnum' => 12, 'offset' => 1000000] as $key => $max) {
+                    if (!isset($flags[$key])) { continue; }
+                    $value = $flags[$key];
+                    if (!preg_match('/^[0-9]{1,10}$/D', $value) || (int) $value > $max || ($key !== 'offset' && (int) $value < 1)
+                        || ($key === 'year' && (int) $value < 1000)) {
+                        throw new CliRefusal('invalid_numeric_argument', 'Use a positive author ID, a four-digit year, monthnum 1–12 and offset 0–1000000.');
+                    }
+                    $args[$key] = (int) $value;
+                    unset($flags[$key]);
+                }
+                if (isset($flags['orderby'])) {
+                    $sort = strtolower($flags['orderby']);
+                    if (!in_array($sort, ['id', 'date', 'modified', 'title', 'name', 'author', 'menu_order', 'parent', 'comment_count'], true)) {
+                        throw new CliRefusal('invalid_command_arguments', 'Unsupported sort field. See wp help post list.');
+                    }
+                    $args['orderby'] = $sort === 'id' ? 'ID' : $sort;
+                    unset($flags['orderby']);
+                }
+                if (isset($flags['order'])) {
+                    $args['order'] = strtoupper($flags['order']);
+                    if (!in_array($args['order'], ['ASC', 'DESC'], true)) { throw new CliRefusal('invalid_command_arguments', 'Use --order=ASC or --order=DESC.'); }
+                    unset($flags['order']);
+                }
                 if (($args['post_type'] ?? '') === 'attachment') {
                     if (isset($args['status']) && !in_array($args['status'], ['inherit', 'any'], true)) { throw new CliRefusal('unsupported_post_status', 'Attachment lists support inherit/any status.'); }
                     $tool = 'search_media'; unset($args['post_type'], $args['status']);
@@ -414,10 +480,22 @@ final class Cli
         // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Flag names match the ASCII allowlist above; this is a JSON error, not HTML output.
         if ($flags) { throw new CliRefusal('unsupported_flag', 'Unsupported flag(s): ' . implode(', ', array_keys($flags)) . '. Use wp help.'); }
         if ($format !== 'json' && $action !== 'list' && !($tool === 'cli_native' && substr($args['key'], -5) === ' list')) { throw new CliRefusal('unsupported_format', 'ids/count formats apply to lists only.'); }
-        if ($porcelain && !($action === 'create' || $tool === 'upload_media')) { throw new CliRefusal('unsupported_format', 'porcelain is supported only for create/import commands.'); }
-        if ($fields && !$read) { throw new CliRefusal('unsupported_flag', 'Field selection requires a list read.'); }
+        if ($porcelain && $action !== 'create' && $tool !== 'upload_media' && strpos($args['key'] ?? '', 'menu item add-') !== 0) {
+            throw new CliRefusal('unsupported_format', 'Use porcelain only when creating or importing an item.');
+        }
+        $field_group = $group;
+        $single_record = false;
+        if ($fields) {
+            $command = $args['key'] ?? ($group . ' ' . $action);
+            $single_record = in_array($command, self::FIELD_READS, true);
+            if (!$read || (!$single_record && substr($command, -5) !== ' list' && !in_array($command, ['plugin search', 'media image-size'], true))) {
+                throw new CliRefusal('unsupported_flag', 'Field selection requires a supported read.');
+            }
+            $field_group = $command === 'plugin search' ? $command : substr($command, 0, strrpos($command, ' '));
+        }
         return ['fields' => $fields, 'single' => $single ?? false, 'filters' => $list_filters,
-            'tool' => $tool, 'args' => (object) $args, 'read' => $read, 'format' => $format, 'group' => $group, 'porcelain' => $porcelain];
+            'tool' => $tool, 'args' => (object) $args, 'read' => $read, 'format' => $format, 'group' => $group, 'field_group' => $field_group,
+            'single_record' => $single_record, 'porcelain' => $porcelain];
     }
 
     public static function dispatch($result, string $name, $input, bool $preview)
@@ -445,8 +523,10 @@ final class Cli
                     'additional_commands' => self::NATIVE, 'conditional_read_commands' => ['db query' => 'SELECT/COUNT uses wp-cli-read; INSERT/UPDATE/DELETE uses wp-cli-write.', 'search-replace' => '--dry-run uses wp-cli-read; live changes use wp-cli-write.'], 'flags' => [
                         'plugin list' => 'status=active|inactive|must-use|active-network, update=available|none (cached), fields=name,title,file,version,status,update,update_version',
                         'theme list' => 'status=active|inactive, update=available|none (cached), fields=name,title,version,status,update,update_version',
-                        'core version' => 'no flags', 'post get' => 'ID', 'media list' => 's, paged, posts_per_page', 'term get' => 'taxonomy ID', 'term delete' => 'taxonomy ID',
-                        'post list' => 'post_type, post_status, s, paged, posts_per_page', 'post create' => 'post_title, post_content, post_excerpt, post_name, post_type, post_status=draft, post_category/tags_input (term IDs), featured_media', 'post update' => 'quoted expected-version plus post_title/post_content/post_excerpt/post_name/post_category/tags_input/featured_media OR post_status=publish|future, publish-at', 'media import' => 'title, alt', 'post meta update' => 'Attachment alt uses expected-version; ordinary post metadata uses KEY VALUE and optional explicit force for protected keys. Credential and connection metadata is never exposed.', 'term list' => 'search, page, number (1–100)', 'term create/update' => 'name, slug, description, parent'], 'format' => 'json default; ids/count on lists. No implicit shell expansion.']];
+                        'litespeed-purge' => 'No argument or all clears the full cache. For one path use url https://your-site/path/ on this site. Never replace a targeted purge with all.',
+                        'post-type list' => 'cli_content identifies eligible types for post list, get, create, update, publish and delete. Permissions still apply.',
+                        'core version' => 'no flags', 'post get' => 'ID, --field or --fields (ID, post_title, post_name, post_type, post_content, post_excerpt, post_status, post_date_gmt or returned keys)', 'media list' => 's, paged, posts_per_page', 'term get' => 'taxonomy ID', 'term delete' => 'taxonomy ID',
+                        'post list' => 'post_type, post_status, s, author (ID), year, monthnum (1–12), orderby (ID, date, modified, title, name, author, menu_order, parent, comment_count), order (ASC or DESC), offset (skip before paging), paged, posts_per_page', 'post create' => 'post_title, post_content, post_excerpt, post_name, post_type, post_status=draft, post_category/tags_input (term IDs), featured_media', 'post update' => 'quoted expected-version plus post_title/post_content/post_excerpt/post_name/post_category/tags_input/featured_media OR post_status=publish|future, publish-at', 'media import' => 'title, alt', 'post meta update' => 'Attachment alt uses expected-version; use the owning plugin for protected metadata. Use --force only for an explicitly authorized field and change. Credential and connection metadata is never exposed.', 'term list' => 'search, page, number (1–100)', 'term create/update' => 'name, slug, description, parent'], 'format' => 'json default; ids/count on lists. No implicit shell expansion.']];
                 if (self::can_rollback_theme()) {
                     $out['result']['flags']['theme restore-backup'] = 'Premium workspace rollback only. Pass --expected-version from ai-puffer/theme-status.';
                 }
@@ -459,22 +539,41 @@ final class Cli
                         }, ARRAY_FILTER_USE_KEY);
                     }
                     if (!$help['flags'] && !$help['additional_commands']) { throw new CliRefusal('command_not_supported', 'Unknown topic. Use wp help for the full list.'); }
-                    $help['help'] = 'Native entries show read-only, capability, minimum and maximum arguments, then accepted flags. Lists support --field or --fields for returned columns. Use --flag=value.';
+                    if ($topic === 'db query') { $help['functions'] = array_keys(self::SQL_FUNCTIONS); }
+                    $help['help'] = 'Native entries show read-only, capability, minimum and maximum arguments, then accepted flags. Use --field or --fields on supported lists and record reads. Use --flag=value.';
                 }
             } else {
                 if ($plan['tool'] === 'cli_native') {
                     $out = self::native((array) $plan['args'], $preview);
                 } else {
-                if ($plan['tool'] === 'get_content' && get_post_type($plan['args']->id) === 'attachment') { $plan['tool'] = 'get_media'; }
-                $operation = Registry::get($plan['tool']);
-                if ($preview) {
-                    if (!empty($operation['prepare'])) { return call_user_func($operation['prepare'], $plan['args']); }
-                    return ['state' => 'pending_approval', 'actions_used' => 0, 'preview' => ['kind' => 'ability', 'title' => 'WP-CLI command', 'name' => self::WRITE, 'description' => 'One supported website command', 'risk' => 'publish', 'input' => $input['command']]];
-                }
-                $out = call_user_func($operation['run'], $plan['args']);
+                    if ($plan['tool'] === 'get_content' && get_post_type($plan['args']->id) === 'attachment') { $plan['tool'] = 'get_media'; }
+                    $operation = Registry::get($plan['tool']);
+                    if ($preview && $plan['tool'] === 'create_draft' && !Operations::supports_post_type($plan['args']->post_type ?? 'post', true)) {
+                        $out = Operations::unsupported_post_type($plan['args']->post_type);
+                    } elseif ($preview && empty($operation['prepare'])) {
+                        return ['state' => 'pending_approval', 'actions_used' => 0, 'preview' => ['kind' => 'ability', 'title' => 'WP-CLI command', 'name' => self::WRITE, 'description' => 'One supported website command', 'risk' => 'publish', 'input' => $input['command']]];
+                    } else {
+                        $callback = $operation[$preview ? 'prepare' : 'run'];
+                        if ($plan['tool'] === 'create_draft') {
+                            $out = Operations::create_draft($plan['args'], [], true);
+                        } elseif (in_array($plan['tool'], ['search_content', 'search_media', 'get_content', 'update_content', 'publish_content'], true)) {
+                            $out = call_user_func($callback, $plan['args'], true);
+                        } else {
+                            $out = call_user_func($callback, $plan['args']);
+                        }
+                    }
                 }
             }
-            if ($out['state'] !== 'succeeded') { return $out; }
+            if ($out['state'] !== 'succeeded') {
+                if (($out['error']['code'] ?? '') === 'unsupported_post_type' && $plan['group'] === 'post') {
+                    $args = $plan['args'];
+                    $type = $args->post_type ?? get_post_type($args->id ?? $args->positionals[0] ?? 0);
+                    $command = $args->key ?? ['get_content' => 'post get', 'search_content' => 'post list', 'create_draft' => 'post create'][$plan['tool']] ?? 'post update';
+                    $out['operation_diagnostics'] = ['ability_name' => $read ? self::READ : self::WRITE, 'ability_phase' => 'callback',
+                        'cli_context' => ['command' => $command, 'post_type_category' => Operations::post_type_category((string) $type)]];
+                }
+                return $out;
+            }
             $data = $out['result'];
             if ($plan['tool'] === 'get_site_overview') {
                 if (($plan['group'] === 'plugin' && !isset($data['plugins'])) || ($plan['group'] === 'theme' && !isset($data['active_theme']))) {
@@ -513,12 +612,34 @@ final class Cli
                 $data['items'] = $items;
             }
             if ($plan['fields']) {
-                $list = isset($data['items']) ? 'items' : 'data';
-                if (!isset($data[$list]) || !is_array($data[$list])) { throw new CliRefusal('unsupported_flag', 'This list does not support field selection.'); }
-                $wanted = array_flip($plan['fields']);
-                foreach ($data[$list] as $index => $row) {
-                    if (!is_array($row) || array_diff_key($wanted, $row)) { throw new CliRefusal('unsupported_flag', 'Choose fields returned by this list.'); }
-                    $data[$list][$index] = $plan['single'] ? $row[$plan['fields'][0]] : array_intersect_key($row, $wanted);
+                $aliases = self::FIELD_ALIASES[$plan['field_group']] ?? [];
+                $project = static function ($row) use ($plan, $aliases) {
+                    $selected = [];
+                    foreach ($plan['fields'] as $field) {
+                        $key = $aliases[$field] ?? $field;
+                        if (!is_array($row) || !array_key_exists($key, $row)) {
+                            throw new CliRefusal('unsupported_flag', 'Choose a field returned by the same read without --field or --fields.');
+                        }
+                        $selected[$field] = $row[$key];
+                    }
+                    return $plan['single'] ? reset($selected) : $selected;
+                };
+                if ($plan['single_record']) {
+                    $row = $data['items'][0] ?? $data['data'] ?? $data;
+                    $selected = $project($row);
+                    $data = $plan['single'] ? ['value' => $selected] : $selected;
+                    if (isset($row['next_offset']) && array_intersect($plan['fields'], ['post_content', 'content'])) {
+                        $data['next_offset'] = $row['next_offset'];
+                    }
+                } else {
+                    $list = isset($data['items']) ? 'items' : 'data';
+                    if (!isset($data[$list]) || !is_array($data[$list])) { throw new CliRefusal('unsupported_flag', 'This list does not support field selection.'); }
+                    if (($plan['args']->key ?? '') === 'media image-size') {
+                        $sizes = [];
+                        foreach ($data[$list] as $name => $size) { $sizes[] = ['name' => $name] + $size; }
+                        $data[$list] = $sizes;
+                    }
+                    $data[$list] = array_map($project, $data[$list]);
                 }
             }
             if ($plan['format'] !== 'json') {
@@ -533,6 +654,9 @@ final class Cli
             return ['state' => 'succeeded', 'actions_used' => 1, 'result' => ['data_json' => $json]];
         } catch (\InvalidArgumentException $error) {
             $out = self::refusal('unsupported_command', $error instanceof CliRefusal ? $error->reason : 'invalid_command_arguments', $error->getMessage());
+            if ($error instanceof CliRefusal && $error->sql_function !== null) {
+                $out['operation_diagnostics']['cli_context'] = ['command' => 'db query', 'statement' => 'SELECT', 'sql_function' => $error->sql_function];
+            }
             if (Operations::$mutation_started) { $out['state'] = 'unknown'; }
             return $out;
         } catch (\Throwable $error) {
@@ -605,7 +729,7 @@ final class Cli
                 $item = ['name' => $name, 'label' => $object->label, 'public' => (bool) $object->public, 'show_in_rest' => (bool) $object->show_in_rest];
                 if ($key !== 'taxonomy list') {
                     $routes = $object->show_in_rest ? Engines::post_type_routes($name) : [];
-                    $item += ['rest_route' => count($routes) === 1 ? $routes[0] : null, 'rest_routes' => $routes];
+                    $item += ['cli_content' => Operations::supports_post_type($name, true), 'rest_route' => count($routes) === 1 ? $routes[0] : null, 'rest_routes' => $routes];
                 }
                 $items[] = $item;
             }
@@ -656,7 +780,7 @@ final class Cli
             }
             if ($key === 'post delete') {
                 if (!current_user_can('delete_post', $post_id)) { return Operations::error('permission_denied'); }
-                if (!in_array($post->post_type, ['post', 'page'], true)) { return Operations::unsupported_post_type($post->post_type); }
+                if (!Operations::supports_post_type($post->post_type, true)) { return Operations::unsupported_post_type($post->post_type); }
                 if ($post->post_status === 'trash' && empty($f['force'])) { return Operations::error('already_trashed'); }
                 if ($preview) { return $approval(); }
                 $deleted = $effect(static function () use ($post_id, $f) { return !empty($f['force']) ? wp_delete_post($post_id, true) : wp_trash_post($post_id); });
@@ -679,7 +803,7 @@ final class Cli
                 $capability = $verb === 'delete' ? 'delete_post_meta' : ($verb === 'add' ? 'add_post_meta' : 'edit_post_meta');
                 if (!self::allows_meta($post, $meta, $capability)) { return Operations::error('permission_denied'); }
                 if ($verb === 'get') { return $ok(['id' => $post_id, 'key' => $meta, 'value' => get_post_meta($post_id, $meta, true)]); }
-                if ($meta[0] === '_' && empty($f['force'])) { throw new CliRefusal('protected_metadata_key', 'Use the native plugin action for protected metadata, or explicitly pass --force for this metadata key.'); }
+                if ($meta[0] === '_' && empty($f['force'])) { throw new CliRefusal('protected_metadata_key', 'This field belongs to a plugin or WordPress. Use its native operation. Never add --force automatically. Direct updates require explicit authorization for this field and value.'); }
                 if ($verb === 'delete' && (!metadata_exists('post', $post_id, $meta) || (count($p) === 3 && !in_array($p[2], get_post_meta($post_id, $meta, false), true)))) { return Operations::error('metadata_not_found'); }
                 if ($preview) { return $approval(); }
                 $value = $p[2] ?? '';
@@ -1023,7 +1147,7 @@ final class Cli
             if (array_intersect(array_map('strtolower', $tested), $text)) { return self::relational_select($p[0]); }
         }
         if (in_array($name, ['users', 'usermeta'], true) && !current_user_can('list_users')) { return Operations::error('permission_denied'); }
-        $column = static function (string $input) use ($schema): string { foreach ($schema['columns'] as $valid) { if (strcasecmp($valid, $input) === 0) { return $valid; } } throw new CliRefusal('invalid_sql_columns', 'That column is not exposed; credential columns are excluded.'); };
+        $column = static function (string $input) use ($schema): string { foreach ($schema['columns'] as $valid) { if (strcasecmp($valid, $input) === 0) { return $valid; } } self::missing_column($input); };
         $values = []; foreach ($plan['values'] as $field => $literal) { $field = $column($field); if (array_key_exists($field, $values)) { return Operations::error('duplicate_column'); } $values[$field] = $literal; } $plan['values'] = $values;
         foreach ($plan['where'] as &$condition) { $condition['column'] = $column($condition['column']); } unset($condition);
         foreach ($plan['where'] as $condition) {
@@ -1188,9 +1312,8 @@ final class Cli
         $take = static function (string $word) use (&$at, $tokens): bool { if (($tokens[$at]['kind'] ?? '') !== 'value' && strcasecmp((string) ($tokens[$at]['value'] ?? ''), $word) === 0) { $at++; return true; } return false; };
         $need = static function (string $word) use ($take): void { if (!$take($word)) { throw new CliRefusal('unsupported_sql_syntax', 'Unexpected SQL syntax. Check the supported clause order.'); } };
         $name = static function () use (&$at, $tokens): string { $t = $tokens[$at++] ?? []; if (($t['kind'] ?? '') !== 'word') { throw new CliRefusal('invalid_sql_identifier', 'Expected SQL identifier'); } return $t['value']; };
-        $functions = ['COUNT', 'SUM', 'AVG', 'MIN', 'MAX', 'LOWER', 'UPPER', 'LENGTH', 'CHAR_LENGTH', 'COALESCE', 'IFNULL', 'ABS', 'ROUND', 'CONCAT', 'DATE', 'YEAR', 'MONTH'];
         $expr = null;
-        $expr = static function (int $minimum = 0) use (&$expr, &$at, &$depth, $tokens, $peek, $take, $need, $name, $functions) {
+        $expr = static function (int $minimum = 0) use (&$expr, &$at, &$depth, $tokens, $peek, $take, $need, $name) {
             if (++$depth > 24) { throw new CliRefusal('sql_complexity_limit', 'SQL expression too deep'); }
             $t = $tokens[$at] ?? null;
             if ($take('(')) { $node = $expr(); $need(')'); }
@@ -1201,13 +1324,17 @@ final class Cli
                 $word = $name();
                 if ($take('(')) {
                     $function = strtoupper($word);
-                    if (!in_array($function, $functions, true)) { throw new CliRefusal('unsupported_sql_function', 'SQL function is not supported'); }
+                    if (!isset(self::SQL_FUNCTIONS[$function])) {
+                        $recognized = ['DATE_FORMAT', 'GROUP_CONCAT', 'JSON_EXTRACT', 'JSON_UNQUOTE', 'REPLACE', 'SUBSTRING_INDEX', 'REGEXP_REPLACE', 'UNIX_TIMESTAMP', 'TIMESTAMPDIFF', 'NOW', 'CURDATE', 'CAST', 'CONVERT', 'IF', 'CONCAT_WS'];
+                        throw new CliRefusal('unsupported_sql_function', 'SQL function is not supported. Check wp help db query.', in_array($function, $recognized, true) ? esc_html($function) : null);
+                    }
                     $args = [];
                     if (!$take(')')) { do { $args[] = $expr(); } while ($take(',')); $need(')'); }
-                    $bounds = ['ROUND' => [1, 2], 'IFNULL' => [2, 2], 'COALESCE' => [1, 20], 'CONCAT' => [1, 20]][$function] ?? [1, 1];
+                    $arity = self::SQL_FUNCTIONS[$function];
+                    $bounds = is_array($arity) ? $arity : [$arity, $arity];
                     if (count($args) < $bounds[0] || count($args) > $bounds[1]) { throw new CliRefusal('invalid_sql_function_arguments', esc_html('Invalid number of arguments for SQL function ' . $function . '.')); }
                     foreach ($args as $arg) {
-                        if ($arg[0] === 'star' && ($function !== 'COUNT' || $arg[1] !== null)) { throw new CliRefusal('unsupported_sql_function', 'Only COUNT(*) accepts a wildcard argument.'); }
+                        if ($arg[0] === 'star' && ($function !== 'COUNT' || $arg[1] !== null)) { throw new CliRefusal('unsupported_sql_wildcard', 'Only COUNT(*) accepts a wildcard argument.', esc_html($function)); }
                     }
                     $node = ['function', $function, $args];
                 }
@@ -1372,6 +1499,15 @@ final class Cli
         throw new CliRefusal('unsupported_sql_syntax', 'Unsupported SQL expression');
     }
 
+    /** Classify sensitive names without checking whether a hidden column exists. */
+    private static function missing_column(string $name): void
+    {
+        if (Guard::private_key($name) || in_array(strtolower($name), ['user_pass', 'post_password', 'user_activation_key'], true)) {
+            throw new CliRefusal('protected_sql_column', 'This field is protected. Omit it and use only public columns.');
+        }
+        throw new CliRefusal('unknown_sql_column', 'Column unavailable. Check wp db columns TABLE and the table alias.');
+    }
+
     /** Resolve against all sources, including protected/ambiguous column rejection. */
     private static function sql_column(array $node, array $schemas): array
     {
@@ -1380,7 +1516,8 @@ final class Cli
             if ($node[1] !== null && strcasecmp($node[1], $alias) !== 0) { continue; }
             foreach ($schema['columns'] as $column) { if (strcasecmp($node[2], $column) === 0) { $matches[] = [$alias, $column]; } }
         }
-        if (count($matches) !== 1) { throw new CliRefusal('invalid_sql_columns', 'Unknown, protected or ambiguous SQL column'); }
+        if (!$matches) { self::missing_column($node[2]); }
+        if (count($matches) > 1) { throw new CliRefusal('ambiguous_sql_column', 'Qualify the column with its table alias.'); }
         return $matches[0];
     }
 
@@ -1739,7 +1876,7 @@ final class Cli
         if (!$theme && strpos($key, 'plugin auto-updates ') === 0) {
             if (is_multisite() && !current_user_can('manage_network_plugins')) { return Operations::error('permission_denied'); }
             $enabled = (array) get_site_option('auto_update_plugins', []);
-            if ($key === 'plugin auto-updates status') { return $ok(['file' => $file, 'enabled' => in_array($file, $enabled, true)]); }
+            if ($key === 'plugin auto-updates status') { return $ok(['name' => dirname($file) === '.' ? basename($file, '.php') : dirname($file), 'file' => $file, 'enabled' => in_array($file, $enabled, true)]); }
             if ($preview) { return $pending; } Operations::$mutation_started = true;
             $enabled = array_values(array_diff($enabled, [$file])); if ($key === 'plugin auto-updates enable') { $enabled[] = $file; }
             update_site_option('auto_update_plugins', $enabled);
@@ -1852,6 +1989,20 @@ final class Cli
             && empty($parts['user']) && empty($parts['pass']) && empty($parts['port']);
     }
 
+    /** LiteSpeed uses the path as the cache tag. Never widen an invalid target to a full purge. */
+    private static function purge_url(string $url): bool
+    {
+        if (strlen($url) > 2048 || !filter_var($url, FILTER_VALIDATE_URL) || preg_match('~[?#\\\\<>]|%(?:00|0a|0d|2f|5c|2e)~i', $url)) { return false; }
+        $site = wp_parse_url(home_url('/'));
+        $parts = wp_parse_url($url);
+        if (!$site || !$parts || isset($parts['user']) || isset($parts['pass'])
+            || !in_array($parts['scheme'] ?? '', ['http', 'https'], true)
+            || $parts['scheme'] !== $site['scheme'] || strtolower($parts['host'] ?? '') !== strtolower($site['host'])
+            || ($parts['port'] ?? null) !== ($site['port'] ?? null)) { return false; }
+        $path = $parts['path'] ?? '/';
+        return strpos($path, $site['path'] ?? '/') === 0 && !preg_match('~/(?:\.{1,2}(?:/|$)|/)~', $path);
+    }
+
     /** Cache/maintenance commands call the installed software's APIs, never shell processes. */
     private static function maintenance(array $args, bool $preview): array
     {
@@ -1918,6 +2069,19 @@ final class Cli
                 || (isset($f['category-base']) && get_option('category_base') !== $f['category-base'])
                 || (isset($f['tag-base']) && get_option('tag_base') !== $f['tag-base']))) { return self::native_unknown(); }
             return $ok(['permalink_structure' => get_option('permalink_structure'), 'server_files_written' => false, 'scope' => 'WordPress rewrite rules; host-level routing is unchanged.']);
+        }
+        if ($key === 'litespeed-purge' && $p && $p !== ['all']) {
+            if (count($p) !== 2 || $p[0] !== 'url' || !self::purge_url($p[1])) {
+                throw new CliRefusal('invalid_command_arguments', 'Use all for a full purge or url followed by one absolute URL on this site without a query or fragment. Keep the requested scope.');
+            }
+            if (!defined('LSCWP_V') || has_action('litespeed_purge_url') === false) {
+                return Operations::error('cache_plugin_unavailable', 'The LiteSpeed URL purge API is unavailable. Do not clear the full cache.');
+            }
+            if ($preview) { return $pending; }
+            Operations::$mutation_started = true;
+            // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Public LiteSpeed URL purge hook.
+            do_action('litespeed_purge_url', $p[1]);
+            return $ok(['requested' => ['litespeed-purge url'], 'scope' => 'One URL purge requested. External cache delivery is unverified.']);
         }
         $adapters = [
             // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Public LiteSpeed cache purge hook belongs to that plugin.

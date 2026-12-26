@@ -156,7 +156,7 @@ final class Activity
                 $message = __('Ask the assistant to check the document editor and the supported fields on this site before trying again.', 'gpt3-ai-content-generator');
             }
         } elseif ($code === 'unsupported_post_type') {
-            $message = __('This content tool supports ordinary posts and pages only. For custom content types such as directory listings or events, ask the assistant to discover native plugin actions or registered REST routes.', 'gpt3-ai-content-generator');
+            $message = __('This operation does not support that content type. Ask the assistant to check the available WordPress commands or use the plugin that manages this content.', 'gpt3-ai-content-generator');
         } elseif (in_array($code, ['rest_error', 'permission_denied', 'outcome_unknown'], true) && is_int($diagnostic['rest_status'] ?? null)
             && $diagnostic['rest_status'] >= 100 && $diagnostic['rest_status'] <= 599
             && in_array($diagnostic['rest_code'] ?? '', ['rest_no_route', 'rest_invalid_param', 'rest_missing_callback_param', 'rest_forbidden', 'rest_forbidden_context', 'rest_not_logged_in', 'rest_invalid_page_number', 'other'], true)) {

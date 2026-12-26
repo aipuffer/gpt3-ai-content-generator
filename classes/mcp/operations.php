@@ -155,7 +155,7 @@ final class Operations
         $terms = self::content_terms($post);
         return ['id' => (int) $post->ID, 'type' => $post->post_type, 'title' => $post->post_title,
             'status' => $post->post_status, 'version' => self::content_version($post, $terms),
-            'slug' => $post->post_name, 'excerpt' => $post->post_excerpt, 'publication_date_gmt' => $post->post_date_gmt,
+            'slug' => $post->post_name, 'excerpt' => (self::supports_post_type($post->post_type) || post_type_supports($post->post_type, 'excerpt')) ? $post->post_excerpt : '', 'publication_date_gmt' => $post->post_date_gmt,
             'categories' => $terms['categories'], 'tags' => $terms['tags'], 'featured_media' => (int) get_post_thumbnail_id($post->ID),
             'link' => get_permalink($post), 'edit_url' => admin_url('post.php?post=' . $post->ID . '&action=edit')];
     }
@@ -232,9 +232,49 @@ final class Operations
             && (!post_password_required($post) || current_user_can('edit_post', $post->ID));
     }
 
-    public static function search_content(object $args): array
+    /** Fixed audit categories. Never send registered custom slugs to Cloud. */
+    public static function post_type_category(string $type): string
     {
-        if (!in_array($args->post_type ?? 'post', ['post', 'page'], true)) {
+        $object = get_post_type_object($type);
+        if (!$object) { return 'unregistered'; }
+        if ($object->_builtin) { return 'built_in'; }
+        if (in_array($type, ['product', 'product_variation', 'shop_order', 'shop_coupon', 'shop_order_refund'], true)) { return 'commerce'; }
+        return $object->public && $object->publicly_queryable ? 'public_custom' : 'internal';
+    }
+
+    /** Only the CLI adapter opts into public editorial types using the standard posts controller. */
+    public static function supports_post_type($type, bool $cli = false): bool
+    {
+        if (in_array($type, ['post', 'page'], true)) { return true; }
+        if (!$cli || !is_string($type) || self::post_type_category($type) !== 'public_custom') { return false; }
+        $object = get_post_type_object($type);
+        return $object->show_ui
+            && $object->show_in_rest && $object->map_meta_cap && post_type_supports($type, 'title')
+            && ($object->rest_namespace ?? 'wp/v2') === 'wp/v2'
+            && (!$object->rest_controller_class || $object->rest_controller_class === \WP_REST_Posts_Controller::class);
+    }
+
+    /** Apply validated CLI filters before limiting results. Keep ties stable across pages. */
+    private static function list_query(object $args, bool $cli, string $default_sort): array
+    {
+        $sort = $cli ? ($args->orderby ?? $default_sort) : $default_sort;
+        $order = $cli ? ($args->order ?? 'DESC') : 'DESC';
+        $query = ['orderby' => [$sort => $order, 'ID' => $order]];
+        if ($cli) {
+            foreach (['author', 'year', 'monthnum'] as $key) {
+                if (isset($args->$key)) { $query[$key] = $args->$key; }
+            }
+            // WP_Query ignores paged when offset is set.
+            if (isset($args->offset)) {
+                $query['offset'] = $args->offset + (($args->page ?? 1) - 1) * ($args->per_page ?? 20);
+            }
+        }
+        return $query;
+    }
+
+    public static function search_content(object $args, bool $cli = false): array
+    {
+        if (!self::supports_post_type($args->post_type ?? 'post', $cli)) {
             return is_string($args->post_type) && post_type_exists($args->post_type) ? self::unsupported_post_type($args->post_type) : self::error('invalid_input');
         }
         if (isset($args->query) && (!is_string($args->query) || mb_strlen($args->query) > 200)) { return self::error('invalid_input'); }
@@ -246,16 +286,15 @@ final class Operations
         $page = $args->page ?? 1;
         $query = new \WP_Query(['post_type' => $args->post_type ?? 'post', 'post_status' => !isset($args->status) || $args->status === 'any' ? $statuses : $args->status,
             's' => $args->query ?? '', 'posts_per_page' => $args->per_page ?? 20, 'paged' => $page,
-            // Imports and bulk edits can share a timestamp; ID keeps page boundaries deterministic.
-            'perm' => 'readable', 'orderby' => ['modified' => 'DESC', 'ID' => 'DESC']]);
+            'perm' => 'readable'] + self::list_query($args, $cli, 'modified'));
         $items = [];
         $preview = trim($args->query ?? '') !== '' || $query->found_posts <= 5;
         foreach ($query->posts as $post) {
-            if (!self::can_read_post($post)) { continue; }
+            if ($post->post_type !== ($args->post_type ?? 'post') || !self::can_read_post($post)) { continue; }
             $item = self::item($post);
             $item['has_blocks'] = has_blocks($post);
             // Small public texts only. Never render shortcodes, dynamic blocks or theme filters.
-            if ($preview && count($items) < 5 && $post->post_status === 'publish' && $post->post_password === ''
+            if ($preview && (self::supports_post_type($post->post_type) || post_type_supports($post->post_type, 'editor')) && count($items) < 5 && $post->post_status === 'publish' && $post->post_password === ''
                 && strlen($post->post_content) <= 20000) {
                 $text = wp_strip_all_tags(preg_replace('~</(?:p|li|div|h[1-6])>|<br\s*/?>~i', ' ', $post->post_content), true);
                 if ($text !== '' && mb_strlen($text) <= 800) { $item['text_preview'] = $text; }
@@ -263,7 +302,7 @@ final class Operations
             $items[] = $item;
         }
         // Do not leak inaccessible counts from WordPress's broader SQL result.
-        return self::ok(['items' => $items, 'page' => $page, 'has_more' => $page < (int) $query->max_num_pages]);
+        return self::ok(['items' => $items, 'page' => $page, 'has_more' => $page * ($args->per_page ?? 20) + ($cli ? ($args->offset ?? 0) : 0) < (int) $query->found_posts]);
     }
 
     /** Validated native fields only; term creation uses the existing category/tag REST routes. */
@@ -273,6 +312,10 @@ final class Operations
         foreach (['title' => ['post_title', 300], 'content' => ['post_content', 200000],
             'excerpt' => ['post_excerpt', 2000], 'slug' => ['post_name', 200]] as $name => $spec) {
             if (!property_exists($args, $name)) { continue; }
+            if (!self::supports_post_type($type) && (($name === 'excerpt' && !post_type_supports($type, 'excerpt'))
+                || ($name === 'content' && !post_type_supports($type, 'editor')))) {
+                return new \WP_Error('unsupported_post_type');
+            }
             $value = $args->$name;
             if (!is_string($value) || ($name === 'content' ? strlen($value) : mb_strlen($value)) > $spec[1]
                 || ($name === 'title' && trim(wp_strip_all_tags($value)) === '')) { return new \WP_Error('invalid_input'); }
@@ -322,11 +365,11 @@ final class Operations
         return $result;
     }
 
-    public static function create_draft(object $args, array $grant = []): array
+    public static function create_draft(object $args, array $grant = [], bool $cli = false): array
     {
         $type = $args->post_type ?? 'post';
-        if (!in_array($type, ['post', 'page'], true)) { return is_string($type) && post_type_exists($type) ? self::unsupported_post_type($type) : self::error('invalid_input'); }
-        if (!current_user_can($type === 'page' ? 'edit_pages' : 'edit_posts')) { return self::error('permission_denied'); }
+        if (!self::supports_post_type($type, $cli)) { return is_string($type) && post_type_exists($type) ? self::unsupported_post_type($type) : self::error('invalid_input'); }
+        if (!current_user_can(get_post_type_object($type)->cap->create_posts)) { return self::error('permission_denied'); }
         $fields = self::content_fields($args, $type, true);
         if (is_wp_error($fields)) { return self::content_fields_error($fields); }
         $unaltered = isset($args->content) && $args->content === $fields['post_content'];
@@ -349,15 +392,15 @@ final class Operations
             : ['state' => 'unknown', 'actions_used' => 0];
     }
 
-    public static function update_preview(object $args): array
+    public static function update_preview(object $args, bool $cli = false): array
     {
         if (!is_int($args->id ?? null) || !is_string($args->version ?? null)) { return self::error('invalid_input'); }
         $post = get_post($args->id);
         if (!$post || !current_user_can('edit_post', $post->ID)
             || !in_array($post->post_status, ['draft', 'pending', 'publish', 'private', 'future'], true)) { return self::error('permission_denied'); }
-        if (!in_array($post->post_type, ['post', 'page'], true)) { return self::unsupported_post_type($post->post_type); }
+        if (!self::supports_post_type($post->post_type, $cli)) { return self::unsupported_post_type($post->post_type); }
         if (in_array($post->post_status, ['publish', 'private', 'future'], true)
-            && !current_user_can($post->post_type === 'page' ? 'publish_pages' : 'publish_posts')) { return self::error('permission_denied'); }
+            && !current_user_can(get_post_type_object($post->post_type)->cap->publish_posts)) { return self::error('permission_denied'); }
         if (!hash_equals(self::version($post), $args->version)) { return ['state' => 'conflict', 'actions_used' => 0, 'error' => ['code' => 'content_changed', 'message' => 'This content changed since it was read. Read it again before editing or publishing.']]; }
         $allowed = ['id', 'version', 'request_key', 'title', 'content', 'excerpt', 'slug', 'categories', 'tags', 'featured_media'];
         if (array_diff(array_keys(get_object_vars($args)), $allowed)) { return self::error('invalid_input'); }
@@ -372,8 +415,8 @@ final class Operations
             + ['preview_url' => get_preview_post_link($post), 'changes' => $fields]];
     }
 
-    /** Updates one post/page with an optimistic version check; preserves its status, type and author. */
-    public static function update(object $args): array
+    /** Updates one eligible post with an optimistic version check; preserves its status, type and author. */
+    public static function update(object $args, bool $cli = false): array
     {
         global $wpdb;
         self::$mutation_started = false;
@@ -385,7 +428,7 @@ final class Operations
             $row = $wpdb->get_row($wpdb->prepare("SELECT * FROM {$wpdb->posts} WHERE ID = %d FOR UPDATE", $args->id));
             if (!$row) { return self::error('permission_denied'); }
             clean_post_cache($args->id); clean_object_term_cache($args->id, $row->post_type);
-            $preview = self::update_preview($args);
+            $preview = self::update_preview($args, $cli);
             if ($preview['state'] !== 'pending_approval') { return $preview; }
             $fields = self::content_fields($args, $row->post_type);
             if (is_wp_error($fields)) { return self::content_fields_error($fields); }
@@ -425,30 +468,31 @@ final class Operations
     public static function unsupported_post_type(string $type): array
     {
         $routes = Engines::post_type_routes($type);
-        return self::error('unsupported_post_type', 'This content tool supports ordinary posts and pages. Use the native REST route for this custom type: '
-            . ($routes ? implode(', ', array_slice($routes, 0, 3)) . '. Read the route schema before changing it.' : 'discover it through the site\'s REST namespace index.'));
+        return self::error('unsupported_post_type', 'This operation does not support this content type. Check the owning plugin or its registered REST routes. '
+            . ($routes ? implode(', ', array_slice($routes, 0, 3)) . '. Read the route schema before changing it.' : 'Discover available routes through the site\'s REST namespace index.'));
     }
 
-    public static function get_content(object $args): array
+    public static function get_content(object $args, bool $cli = false): array
     {
         if (!is_int($args->id ?? null) || $args->id < 1) { return self::error('invalid_input'); }
         $post = get_post($args->id);
         if (!$post || !self::can_read_post($post)) { return self::error('permission_denied'); }
-        if (!in_array($post->post_type, ['post', 'page'], true)) { return self::unsupported_post_type($post->post_type); }
+        if (!self::supports_post_type($post->post_type, $cli)) { return self::unsupported_post_type($post->post_type); }
         if (!is_int($args->offset ?? 0) || ($args->offset ?? 0) < 0) { return self::error('invalid_input'); }
         $offset = $args->offset ?? 0;
-        $content = mb_substr($post->post_content, $offset, 20000);
+        $source = self::supports_post_type($post->post_type) || post_type_supports($post->post_type, 'editor') ? $post->post_content : '';
+        $content = mb_substr($source, $offset, 20000);
         return self::ok(self::item($post) + ['content' => $content, 'offset' => $offset,
-            'next_offset' => $offset + mb_strlen($content) < mb_strlen($post->post_content) ? $offset + mb_strlen($content) : null]);
+            'next_offset' => $offset + mb_strlen($content) < mb_strlen($source) ? $offset + mb_strlen($content) : null]);
     }
 
-    public static function publish_preview(object $args): array
+    public static function publish_preview(object $args, bool $cli = false): array
     {
         if (!is_int($args->id ?? null) || !is_string($args->version ?? null)) { return self::error('invalid_input'); }
         $post = get_post($args->id);
         if (!$post || !current_user_can('edit_post', $post->ID)) { return self::error('permission_denied'); }
-        if (!in_array($post->post_type, ['post', 'page'], true)) { return self::unsupported_post_type($post->post_type); }
-        if (!current_user_can($post->post_type === 'page' ? 'publish_pages' : 'publish_posts')) { return self::error('permission_denied'); }
+        if (!self::supports_post_type($post->post_type, $cli)) { return self::unsupported_post_type($post->post_type); }
+        if (!current_user_can(get_post_type_object($post->post_type)->cap->publish_posts)) { return self::error('permission_denied'); }
         if (!hash_equals(self::version($post), $args->version)) { return ['state' => 'conflict', 'actions_used' => 0, 'error' => ['code' => 'content_changed', 'message' => 'This content changed since it was read. Read it again before editing or publishing.']]; }
         if (!in_array($post->post_status, ['draft', 'pending'], true)) { return self::error('invalid_status'); }
         $fields = self::publication_fields($args);
@@ -460,7 +504,7 @@ final class Operations
      * Publishes a draft: after the owner's approval (the nonce-protected confirmation handler), or directly for a
      * Trusted connection. Either way the version, status and the current user's capabilities are checked again here.
      */
-    public static function publish(object $args): array
+    public static function publish(object $args, bool $cli = false): array
     {
         global $wpdb;
         self::$mutation_started = false;
@@ -474,7 +518,7 @@ final class Operations
             // Use the database row for the version check. InnoDB also holds a
             // row lock against concurrent editor saves until commit.
             $post = new \WP_Post($row);
-            if (!in_array($post->post_type, ['post', 'page'], true) || !current_user_can('edit_post', $post->ID) || !current_user_can($post->post_type === 'page' ? 'publish_pages' : 'publish_posts')) { return self::error('permission_denied'); }
+            if (!self::supports_post_type($post->post_type, $cli) || !current_user_can('edit_post', $post->ID) || !current_user_can(get_post_type_object($post->post_type)->cap->publish_posts)) { return self::error('permission_denied'); }
             if (!is_string($args->version ?? null) || !hash_equals(self::version($post), $args->version)) { return ['state' => 'conflict', 'actions_used' => 0, 'error' => ['code' => 'content_changed', 'message' => 'This content changed since it was read. Read it again before editing or publishing.']]; }
             if (!in_array($post->post_status, ['draft', 'pending'], true)) { return self::error('invalid_status'); }
             $fields = self::publication_fields($args);
@@ -567,7 +611,7 @@ final class Operations
             'message' => $verified ? 'Verified an image saved by this user after the upload request. No new upload was made.' : 'No image was selected automatically. Confirm the saved filename or attachment ID with the owner; never repeat the upload merely because verification is incomplete.']];
     }
 
-    public static function search_media(object $args): array
+    public static function search_media(object $args, bool $cli = false): array
     {
         if (isset($args->query) && (!is_string($args->query) || mb_strlen($args->query) > 200)) { return self::error('invalid_input'); }
         foreach (['page' => 1000, 'per_page' => 50] as $name => $max) {
@@ -575,10 +619,10 @@ final class Operations
         }
         $page = $args->page ?? 1;
         $query = new \WP_Query(['post_type' => 'attachment', 'post_status' => 'inherit', 'post_mime_type' => 'image',
-            's' => $args->query ?? '', 'posts_per_page' => $args->per_page ?? 20, 'paged' => $page, 'perm' => 'readable', 'orderby' => 'ID', 'order' => 'DESC']);
+            's' => $args->query ?? '', 'posts_per_page' => $args->per_page ?? 20, 'paged' => $page, 'perm' => 'readable'] + self::list_query($args, $cli, 'ID'));
         $items = [];
         foreach ($query->posts as $post) { if (current_user_can('read_post', $post->ID)) { $items[] = self::media_item($post); } }
-        return self::ok(['items' => $items, 'page' => $page, 'has_more' => $page < (int) $query->max_num_pages]);
+        return self::ok(['items' => $items, 'page' => $page, 'has_more' => $page * ($args->per_page ?? 20) + ($cli ? ($args->offset ?? 0) : 0) < (int) $query->found_posts]);
     }
 
     public static function get_media(object $args): array
