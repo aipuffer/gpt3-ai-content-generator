@@ -147,7 +147,7 @@ final class Operations
 
     private static function content_version(\WP_Post $post, array $terms): string
     {
-        return $post->post_modified_gmt . '|' . substr(hash('sha256', $post->post_title . "\0" . $post->post_content . "\0" . $post->post_excerpt . "\0" . $post->post_status . "\0" . $post->post_name . "\0" . $post->post_date_gmt . "\0" . wp_json_encode($terms) . "\0" . (int) get_post_thumbnail_id($post->ID)), 0, 16);
+        return $post->post_modified_gmt . '|' . substr(hash('sha256', $post->post_title . "\0" . $post->post_content . "\0" . $post->post_excerpt . "\0" . $post->post_status . "\0" . $post->post_name . "\0" . $post->post_date_gmt . "\0" . $post->post_parent . "\0" . $post->menu_order . "\0" . $post->comment_status . "\0" . wp_json_encode($terms) . "\0" . (int) get_post_thumbnail_id($post->ID)), 0, 16);
     }
 
     private static function item(\WP_Post $post): array
@@ -365,6 +365,17 @@ final class Operations
         return $result;
     }
 
+    private static function saved_options(object $saved, array $fields): bool
+    {
+        foreach (['post_parent', 'menu_order', 'comment_status', 'post_date'] as $field) {
+            if (isset($fields[$field]) && (string) $saved->$field !== (string) $fields[$field]) { return false; }
+        }
+        foreach ($fields['meta_input'] ?? [] as $key => $value) {
+            if (!metadata_exists('post', $saved->ID, $key) || get_post_meta($saved->ID, $key, true) !== $value) { return false; }
+        }
+        return true;
+    }
+
     public static function create_draft(object $args, array $grant = [], bool $cli = false): array
     {
         $type = $args->post_type ?? 'post';
@@ -372,6 +383,7 @@ final class Operations
         if (!current_user_can(get_post_type_object($type)->cap->create_posts)) { return self::error('permission_denied'); }
         $fields = self::content_fields($args, $type, true);
         if (is_wp_error($fields)) { return self::content_fields_error($fields); }
+        if ($cli && isset($args->post_options)) { $fields += Cli::post_fields($args->post_options, $type, null); }
         $unaltered = isset($args->content) && $args->content === $fields['post_content'];
         // Keep the ordinary draft editable without new approvals on connections lacking native edits.
         if (!empty($fields['post_content']) && Registry::allowed('run_ability', $grant)
@@ -385,7 +397,7 @@ final class Operations
         $id = wp_insert_post(wp_slash($post), true);
         if (is_wp_error($id) || !$id) { return ['state' => 'unknown', 'actions_used' => 0]; }
         $saved = get_post($id);
-        return $saved instanceof \WP_Post && $saved->post_status === 'draft' && $saved->post_type === $type
+        return $saved instanceof \WP_Post && $saved->post_status === 'draft' && $saved->post_type === $type && self::saved_options($saved, $fields)
             && (!isset($args->featured_media) || (int) get_post_thumbnail_id($id) === $args->featured_media)
             ? self::ok(self::item($saved) + ['has_blocks' => has_blocks($saved),
                 'saved_content_verified' => $unaltered && $saved->post_content === $fields['post_content']])
@@ -403,6 +415,7 @@ final class Operations
             && !current_user_can(get_post_type_object($post->post_type)->cap->publish_posts)) { return self::error('permission_denied'); }
         if (!hash_equals(self::version($post), $args->version)) { return ['state' => 'conflict', 'actions_used' => 0, 'error' => ['code' => 'content_changed', 'message' => 'This content changed since it was read. Read it again before editing or publishing.']]; }
         $allowed = ['id', 'version', 'request_key', 'title', 'content', 'excerpt', 'slug', 'categories', 'tags', 'featured_media'];
+        if ($cli) { $allowed[] = 'post_options'; }
         if (array_diff(array_keys(get_object_vars($args)), $allowed)) { return self::error('invalid_input'); }
         if (property_exists($args, 'content')) {
             $error = Engines::preserve_blocks($post, 'input', ['content']);
@@ -410,6 +423,7 @@ final class Operations
         }
         $fields = self::content_fields($args, $post->post_type);
         if (is_wp_error($fields)) { return self::content_fields_error($fields); }
+        if ($cli && isset($args->post_options)) { $fields += Cli::post_fields($args->post_options, $post->post_type, $post); }
         if (!$fields) { return self::error('invalid_input'); }
         return ['state' => 'pending_approval', 'actions_used' => 0, 'preview' => self::item($post)
             + ['preview_url' => get_preview_post_link($post), 'changes' => $fields]];
@@ -430,14 +444,13 @@ final class Operations
             clean_post_cache($args->id); clean_object_term_cache($args->id, $row->post_type);
             $preview = self::update_preview($args, $cli);
             if ($preview['state'] !== 'pending_approval') { return $preview; }
-            $fields = self::content_fields($args, $row->post_type);
-            if (is_wp_error($fields)) { return self::content_fields_error($fields); }
+            $fields = $preview['preview']['changes'];
             self::$mutation_started = true;
             $id = wp_update_post(wp_slash($fields + ['ID' => $args->id]), true);
             if (is_wp_error($id) || !$id) { return ['state' => 'unknown', 'actions_used' => 0]; }
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Confirm the saved row before committing.
             $saved = $wpdb->get_row($wpdb->prepare("SELECT * FROM {$wpdb->posts} WHERE ID = %d", $args->id));
-            if (!$saved || $saved->post_status !== $row->post_status || $saved->post_type !== $row->post_type
+            if (!$saved || !self::saved_options($saved, $fields) || $saved->post_status !== $row->post_status || $saved->post_type !== $row->post_type
                 || (int) $saved->post_author !== (int) $row->post_author || $saved->post_date_gmt !== $row->post_date_gmt) { return ['state' => 'unknown', 'actions_used' => 0]; }
             if (isset($args->featured_media) && (int) get_post_thumbnail_id($args->id) !== $args->featured_media) { return ['state' => 'unknown', 'actions_used' => 0]; }
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- End the short post update transaction; the operation journal still governs at-most-once delivery.
@@ -941,7 +954,19 @@ final class Operations
         return 'image.' . $extension;
     }
 
-    private static function import_image(object $args, ?string $original): array
+    public static function import_cli_image(object $args): array
+    {
+        $parent = $args->parent ?? 0;
+        if ($parent) {
+            $post = get_post($parent);
+            if (!$post || !in_array($post->post_type, ['post', 'page'], true) || $post->post_status === 'trash'
+                || !current_user_can('edit_post', $parent) || !self::can_read_post($post)) { return self::error('permission_denied'); }
+            if (!empty($args->featured) && !post_type_supports($post->post_type, 'thumbnail')) { return self::error('invalid_media'); }
+        }
+        return self::import_image($args, null, true);
+    }
+
+    private static function import_image(object $args, ?string $original, bool $cli = false): array
     {
         if (!current_user_can('upload_files')) { return self::error('permission_denied'); }
         if (!is_string($args->url ?? null) || strlen($args->url) > 8192
@@ -966,18 +991,52 @@ final class Operations
             if (!$bytes || $bytes > $max || !$size || !isset($types[$size['mime'] ?? ''])
                 || $size[0] < 1 || $size[1] < 1 || $size[0] * $size[1] > 40000000) { return self::error('invalid_image'); }
             $title = sanitize_text_field($args->title ?? '');
-            $name = self::image_filename($original, $title, $parts, $types[$size['mime']]);
+            $name = self::image_filename($cli ? ($args->filename ?? null) : $original, $title, $parts, $types[$size['mime']]);
             $check = wp_check_filetype_and_ext($tmp, $name, get_allowed_mime_types());
             if (($check['type'] ?? '') !== $size['mime']) { return self::error('invalid_image'); }
+            $fields = ['post_title' => $title !== '' ? $title : pathinfo($name, PATHINFO_FILENAME)];
+            $parent = 0;
+            if ($cli) {
+                $parent = $args->parent ?? 0;
+                $hash = hash_file('sha256', $tmp);
+                if (!$hash) { return self::error('invalid_image'); }
+                if (!empty($args->skip_duplicates)) {
+                    $existing = get_posts(['post_type' => 'attachment', 'post_status' => 'inherit', 'post_mime_type' => 'image',
+                        'numberposts' => 1, 'orderby' => 'ID', 'order' => 'DESC', 'update_post_term_cache' => false,
+                        // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key, WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- Only explicit duplicate checks search the dedicated import hash key for one matching attachment.
+                        'meta_key' => '_aipuffer_cli_sha256', 'meta_value' => $hash]);
+                    if ($existing) {
+                        if (!current_user_can('read_post', $existing[0]->ID)) { return self::error('permission_denied'); }
+                        return ['state' => 'succeeded', 'actions_used' => 0, 'result' => ['duplicate_skipped' => true] + self::media_item($existing[0])];
+                    }
+                }
+                if (isset($args->slug)) { $fields['post_name'] = sanitize_title($args->slug); }
+                if (isset($args->caption)) { $fields['post_excerpt'] = sanitize_text_field($args->caption); }
+                if (isset($args->description)) { $fields['post_content'] = sanitize_textarea_field($args->description); }
+                $fields['meta_input'] = ['_aipuffer_cli_sha256' => $hash];
+            }
             self::$mutation_started = true;
-            $id = media_handle_sideload(['name' => $name, 'tmp_name' => $tmp], 0, $title,
-                ['post_title' => $title !== '' ? $title : pathinfo($name, PATHINFO_FILENAME)]);
+            $id = media_handle_sideload(['name' => $name, 'tmp_name' => $tmp], $parent, $title, $cli ? wp_slash($fields) : $fields);
             if (is_wp_error($id) || !$id) { return ['state' => 'unknown', 'actions_used' => 0]; }
             $alt = sanitize_text_field($args->alt_text ?? '');
             update_post_meta($id, '_wp_attachment_image_alt', wp_slash($alt));
             $post = get_post($id);
             if (!$post || !wp_attachment_is_image($id) || (string) get_post_meta($id, '_wp_attachment_image_alt', true) !== $alt) {
                 return ['state' => 'unknown', 'actions_used' => 0, 'result' => ['id' => (int) $id]];
+            }
+            if ($cli) {
+                $result = ['id' => (int) $id, 'uploaded' => true];
+                if ($parent !== (int) $post->post_parent || get_post_meta($id, '_aipuffer_cli_sha256', true) !== $hash) {
+                    return ['state' => 'unknown', 'actions_used' => 0, 'result' => $result];
+                }
+                if (!empty($args->featured)) {
+                    set_post_thumbnail($parent, $id);
+                    if ((int) get_post_thumbnail_id($parent) !== (int) $id) {
+                        return ['state' => 'unknown', 'actions_used' => 0, 'result' => $result + ['featured_image' => false]];
+                    }
+                    $result['featured_image'] = true;
+                }
+                return self::ok($result + ['post_id' => $parent, 'post_name' => $post->post_name] + self::media_item($post));
             }
             return self::ok(self::media_item($post));
         } finally { if (file_exists($tmp)) { wp_delete_file($tmp); } }

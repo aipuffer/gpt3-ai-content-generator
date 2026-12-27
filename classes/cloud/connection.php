@@ -433,6 +433,13 @@ final class Connection
     }
 
     public static function generation_endpoint(): string { return self::ORIGIN . '/api/cloud'; }
+    /** Read the registration and current token together, freshly at each access boundary. */
+    public static function management_identity(): array
+    {
+        $state = self::connected_state();
+        return [is_array($state['mcp'] ?? null) ? $state['mcp'] : [], is_string($state['token'] ?? null) ? $state['token'] : ''];
+    }
+
     /** The credential is retained during SDK outages, but neither AI nor MCP may use it. */
     public static function site_token(): string
     {

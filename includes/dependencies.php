@@ -101,11 +101,7 @@ class AIPKit_Dependency_Loader
             Content_Writer_Dependencies_Loader::load();
         }
         Security_Dependencies_Loader::load();
-        require_once WPAICG_PLUGIN_DIR . 'classes/cloud/connection-diagnostics.php';
-        require_once WPAICG_PLUGIN_DIR . 'classes/cloud/connection.php';
-        foreach (['canonical', 'schema', 'identity', 'store', 'bridge-client', 'journal', 'guard', 'registry', 'levels', 'operations', 'workflows', 'engines', 'cli', 'elementor', 'content', 'abilities', 'verifier', 'executor', 'settings', 'directory-connect', 'screens', 'activity'] as $mcp_module) {
-            require_once WPAICG_PLUGIN_DIR . 'classes/mcp/' . $mcp_module . '.php';
-        }
+        self::load_management();
         require_once WPAICG_PLUGIN_DIR . 'classes/cloud/credit-notice.php';
         if ($admin_like_request) {
             require_once WPAICG_PLUGIN_DIR . 'classes/cloud/announcement.php';
@@ -124,6 +120,15 @@ class AIPKit_Dependency_Loader
         AI_Forms_Dependencies_Loader::load();
         Core_Moderation_Dependencies_Loader::load();
         WP_AI_Client_Dependencies_Loader::load();
+    }
+
+    public static function load_management(): void
+    {
+        require_once WPAICG_PLUGIN_DIR . 'classes/cloud/connection-diagnostics.php';
+        require_once WPAICG_PLUGIN_DIR . 'classes/cloud/connection.php';
+        foreach (['canonical', 'schema', 'identity', 'store', 'bridge-client', 'journal', 'guard', 'registry', 'levels', 'operations', 'workflows', 'engines', 'cli', 'elementor', 'content', 'abilities', 'verifier', 'executor', 'settings', 'directory-connect', 'screens', 'activity'] as $mcp_module) {
+            require_once WPAICG_PLUGIN_DIR . 'classes/mcp/' . $mcp_module . '.php';
+        }
     }
 
     private static function is_admin_like_request(): bool

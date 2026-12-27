@@ -78,19 +78,35 @@ final class Schema
             'grants' => ['grant_id', 'instance_id', 'wp_user_id', 'wp_user_login', 'access_level', 'profile', 'scopes', 'state', 'connection_id', 'client_name', 'client_hint', 'secret_enc', 'created_at', 'last_used_at'],
             'nonces' => ['nonce', 'expires_at'],
         ];
+        // One live lookup per metadata source. Never cache readiness across requests or blogs.
+        $tables = array_map([self::class, 'table'], array_keys($required));
+        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Verify transactional storage immediately before use.
+        $engines = $wpdb->get_results($wpdb->prepare(
+            'SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (%s,%s,%s)',
+            $tables[0], $tables[1], $tables[2]
+        ), ARRAY_A);
+        $fields = $wpdb->get_results($wpdb->prepare(
+            'SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (%s,%s,%s)',
+            $tables[0], $tables[1], $tables[2]
+        ), ARRAY_A);
+        $keys = $wpdb->get_results($wpdb->prepare(
+            "SELECT TABLE_NAME, COLUMN_NAME, NON_UNIQUE, SUB_PART FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (%s,%s,%s) AND INDEX_NAME = 'PRIMARY'",
+            $tables[0], $tables[1], $tables[2]
+        ), ARRAY_A);
+        // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        if (!$engines || !$fields || !$keys) { return false; }
+        $engine = array_column($engines, 'ENGINE', 'TABLE_NAME');
+        $found = $primary = [];
+        foreach ($fields as $row) { $found[$row['TABLE_NAME']][] = $row['COLUMN_NAME']; }
+        foreach ($keys as $row) {
+            if ((int) $row['NON_UNIQUE'] !== 0 || $row['SUB_PART'] !== null) { return false; }
+            $primary[$row['TABLE_NAME']][] = $row['COLUMN_NAME'];
+        }
         foreach ($required as $name => $columns) {
             $table = self::table($name);
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Live InnoDB/schema inspection; names come only from Schema allowlist or WordPress tables; cached schema checks could miss changes.
-            $row = $wpdb->get_row($wpdb->prepare('SHOW TABLE STATUS WHERE Name = %s', self::table($name)), ARRAY_A);
-            if (!$row || strcasecmp((string) $row['Engine'], 'InnoDB') !== 0) { return false; }
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Live InnoDB/schema inspection; names come only from Schema allowlist or WordPress tables; cached schema checks could miss changes.
-            $found = $wpdb->get_col("SHOW COLUMNS FROM $table");
-            if (!is_array($found) || array_diff($columns, $found)) { return false; }
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Live InnoDB/schema inspection; names come only from Schema allowlist or WordPress tables; cached schema checks could miss changes.
-            $indexes = $wpdb->get_results("SHOW INDEX FROM $table", ARRAY_A);
-            $primary = array_values(array_filter((array) $indexes, static function ($index) { return $index['Key_name'] === 'PRIMARY'; }));
-            if (count($primary) !== 1 || $primary[0]['Column_name'] !== $columns[0]
-                || (int) $primary[0]['Non_unique'] !== 0 || $primary[0]['Sub_part'] !== null) { return false; }
+            if (strcasecmp($engine[$table] ?? '', 'InnoDB') !== 0
+                || array_diff($columns, $found[$table] ?? [])
+                || ($primary[$table] ?? []) !== [$columns[0]]) { return false; }
         }
         // Connection readiness covers our own storage. Operations that require
         // transactional content tables check them individually.

@@ -10,7 +10,7 @@
  * @wordpress-plugin
  * Plugin Name:       AI Puffer – MCP Server for Claude & ChatGPT, with AI Chatbot
  * Description:       Manage WordPress from ChatGPT or Claude via MCP. Edit posts, update WooCommerce products and improve SEO. AI chatbot included.
- * Version:           2.5.49
+ * Version:           2.5.50
  * Author:            Senol Sahin
  * Author URI:        https://aipower.org
  * License:           GPL-2.0+
@@ -29,7 +29,8 @@ if ( function_exists( 'wpaicg_gacg_fs' ) ) {
     wpaicg_gacg_fs()->set_basename( false, __FILE__ );
 } else {
     // Only the first edition loaded in this request owns the plugin runtime.
-    define( 'WPAICG_VERSION', '2.5.49' );
+    $aipkit_load_start = microtime( true );
+    define( 'WPAICG_VERSION', '2.5.50' );
     define( 'WPAICG_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
     define( 'WPAICG_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
     define( 'WPAICG_LIB_DIR', WPAICG_PLUGIN_DIR . 'lib/' );
@@ -112,4 +113,6 @@ if ( function_exists( 'wpaicg_gacg_fs' ) ) {
     }
     // --- Run Plugin ---
     \WPAICG\WP_AI_Content_Generator::get_instance()->run();
+    define( 'WPAICG_LOAD_MS', (int) max( 0, min( 120000, round( (microtime( true ) - $aipkit_load_start) * 1000 ) ) ) );
+    unset($aipkit_load_start);
 }

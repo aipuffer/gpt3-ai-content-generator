@@ -56,10 +56,12 @@ final class Executor
         $before = get_current_user_id();
         try {
             if (strlen($raw) > 262144) { throw new \RuntimeException('request_too_large'); }
+            $verification = microtime(true);
             $config = Store::config();
             // Preload a registered callback key before any write; never generate one here.
-            BridgeClient::preload();
-            $verified = Verifier::verify($raw, $header);
+            $sign = BridgeClient::outcome_signer($config);
+            $verified = Verifier::verify($raw, $header, $config);
+            $verification_ms = self::elapsed($verification);
             if (empty($verified['ok'])) {
                 $status = $verified['status'];
                 $authenticated = !empty($verified['authenticated']);
@@ -72,7 +74,7 @@ final class Executor
                 $operation_id = $body->operation_id;
                 $grant = $verified['grant'];
                 wp_set_current_user($body->acting_user);
-                $out = self::execute($body, $grant);
+                $out = self::execute($body, $grant, $verification_ms);
                 $status = 200;
             }
         } catch (\Throwable $error) {
@@ -93,13 +95,13 @@ final class Executor
                 $canonical = implode("\n", ['aipkit-outcome-v2', $config['account_id'], $config['site_id'],
                     hash('sha256', implode("\n", $envelope)), hash('sha256', $raw),
                     hash('sha256', Canonical::encode(json_decode(wp_json_encode($out))))]);
-                $signature = BridgeClient::sign_outcome($canonical);
+                $signature = $sign($canonical);
             } catch (\Throwable $error) { $signature = ''; }
         }
         return ['body' => $out, 'status' => $status, 'signature' => $signature];
     }
 
-    private static function execute(object $body, array $grant): array
+    private static function execute(object $body, array $grant, int $verification_ms = 0): array
     {
         $began = microtime(true);
         $bootstrap_ms = self::elapsed(is_numeric($_SERVER['REQUEST_TIME_FLOAT'] ?? null) ? (float) $_SERVER['REQUEST_TIME_FLOAT'] : $began);
@@ -158,6 +160,7 @@ final class Executor
             return Journal::response($row);
         }
         $timing = ['phase' => 'lock', 'bootstrap_ms' => $bootstrap_ms,
+            'plugin_load_ms' => defined('WPAICG_LOAD_MS') ? WPAICG_LOAD_MS : 0, 'verification_ms' => $verification_ms,
             'preflight_ms' => self::elapsed($began)];
         $lock_started = microtime(true);
         $locked = Journal::lock(5);

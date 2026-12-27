@@ -58,6 +58,26 @@ use WPAICG\Includes\HookRegistrars\Module_Initializer_Hooks_Registrar;
  */
 class AIPKit_Hook_Manager
 {
+    public static function register_management(): void
+    {
+        \WPAICG\Mcp\Executor::register();
+        \WPAICG\Mcp\Settings::register();
+        \WPAICG\Mcp\DirectoryConnect::register();
+        \WPAICG\Mcp\Screens::register();
+        \WPAICG\Mcp\Activity::register();
+        \WPAICG\Mcp\Registry::register_hooks();
+        \WPAICG\Mcp\Levels::register_hooks();
+        \WPAICG\Mcp\Abilities::register_hooks();
+        \WPAICG\Mcp\Elementor::register_hooks();
+        add_action('aipkit_cloud_credential_ending', [\WPAICG\Mcp\Identity::class, 'credential_ending']);
+        wpaicg_gacg_fs()->add_action('after_account_connection', [\WPAICG\Cloud\Connection::class, 'account_changed']);
+        wpaicg_gacg_fs()->add_action('after_account_user_sync', [\WPAICG\Cloud\Connection::class, 'sync_verified_account']);
+        wpaicg_gacg_fs()->add_action('after_account_delete', [\WPAICG\Cloud\Connection::class, 'forget_connection']);
+        wpaicg_gacg_fs()->add_action('after_uninstall', [\WPAICG\Cloud\Connection::class, 'uninstall']);
+        add_action('wp_ajax_aipkit_cloud_email_ownership', [\WPAICG\Cloud\Connection::class, 'request_email_ownership']);
+        add_action('wp_ajax_aipkit_cloud_connection', [\WPAICG\Cloud\Connection::class, 'handle']);
+    }
+
     /**
      * Define the core hooks (actions and filters) by calling specialized registrars.
      *
@@ -71,22 +91,7 @@ class AIPKit_Hook_Manager
             wpaicg_gacg_fs()->add_filter('is_pricing_page_visible', '__return_true');
         }
         if (class_exists(\WPAICG\Cloud\Connection::class)) {
-            \WPAICG\Mcp\Executor::register();
-            \WPAICG\Mcp\Settings::register();
-            \WPAICG\Mcp\DirectoryConnect::register();
-            \WPAICG\Mcp\Screens::register();
-            \WPAICG\Mcp\Activity::register();
-            \WPAICG\Mcp\Registry::register_hooks();
-            \WPAICG\Mcp\Levels::register_hooks();
-            \WPAICG\Mcp\Abilities::register_hooks();
-            \WPAICG\Mcp\Elementor::register_hooks();
-            add_action('aipkit_cloud_credential_ending', [\WPAICG\Mcp\Identity::class, 'credential_ending']);
-            wpaicg_gacg_fs()->add_action('after_account_connection', [\WPAICG\Cloud\Connection::class, 'account_changed']);
-            wpaicg_gacg_fs()->add_action('after_account_user_sync', [\WPAICG\Cloud\Connection::class, 'sync_verified_account']);
-            wpaicg_gacg_fs()->add_action('after_account_delete', [\WPAICG\Cloud\Connection::class, 'forget_connection']);
-            wpaicg_gacg_fs()->add_action('after_uninstall', [\WPAICG\Cloud\Connection::class, 'uninstall']);
-            add_action('wp_ajax_aipkit_cloud_email_ownership', [\WPAICG\Cloud\Connection::class, 'request_email_ownership']);
-            add_action('wp_ajax_aipkit_cloud_connection', [\WPAICG\Cloud\Connection::class, 'handle']);
+            self::register_management();
             if (is_admin()) {
                 add_action('admin_init', [\WPAICG\Cloud\Connection::class, 'remove_scheduled_sync']);
                 add_action('admin_init', [\WPAICG\Cloud\Connection::class, 'resume_lifecycle']);

@@ -71,8 +71,7 @@ final class Identity
     {
         try {
             $registration = self::registration();
-            $config = Store::config();
-            $token = Store::site_token();
+            [$config, $token] = Connection::management_identity();
             return !empty($registration['enabled']) && ($registration['consent_version'] ?? '') === Store::CONSENT_VERSION
                 && ($config['instance_id'] ?? '') === ($registration['instance_id'] ?? null)
                 && $token !== '' && hash_equals((string) ($config['registered_token_hash'] ?? ''), hash('sha256', $token));

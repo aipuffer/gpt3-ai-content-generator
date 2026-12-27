@@ -58,6 +58,17 @@ class WP_AI_Content_Generator
      */
     public function run()
     {
+        if (self::management_read()) {
+            AIPKit_Dependency_Loader::load_management();
+            AIPKit_Hook_Manager::register_management();
+            // Keep the same WordPress type registry even without the feature bootstraps.
+            require_once WPAICG_PLUGIN_DIR . 'classes/chatbot/admin.php';
+            require_once WPAICG_PLUGIN_DIR . 'classes/ai-forms/admin.php';
+            add_action('init', [new \WPAICG\Chat\Admin\AdminSetup(), 'register_chatbot_post_type']);
+            add_action('init', [new \WPAICG\AIForms\Admin\AIPKit_AI_Form_Admin_Setup(), 'register_cpt']);
+            return;
+        }
+
         // Load all dependencies using the new loader class
         AIPKit_Dependency_Loader::load();
 
@@ -72,6 +83,32 @@ class WP_AI_Content_Generator
 
         // Initialize modules using the new module initializer
         AIPKit_Module_Initializer::init($this->version);
+    }
+
+    /** Loading hint only. Executor still authenticates the original bytes and checks permissions.
+     * Mutations, rendering, third-party abilities and upgrades require the full hook graph.
+     */
+    private static function management_read(): bool
+    {
+        if (is_admin() || empty($_SERVER['HTTP_X_AIPKIT_AGENT_SIGNATURE'])
+            || sanitize_text_field(wp_unslash($_SERVER['REQUEST_METHOD'] ?? '')) !== 'POST'
+            || get_option(self::DB_VERSION_OPTION) !== WPAICG_VERSION) {
+            return false;
+        }
+        $route = '/aipkit/v1/mcp/execute';
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Routing only, before signed callback verification.
+        if (isset($_GET['rest_route'])) {
+            // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Exact match, no operation dispatched here.
+            if ($_GET['rest_route'] !== $route) { return false; }
+        } else {
+            $path = wp_parse_url(sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'] ?? '')), PHP_URL_PATH);
+            if ($path !== wp_parse_url(home_url('/' . rest_get_url_prefix() . $route), PHP_URL_PATH)) { return false; }
+        }
+        $raw = file_get_contents('php://input', false, null, 0, 262145);
+        if (!$raw || strlen($raw) > 262144) { return false; }
+        $body = json_decode($raw);
+        return in_array($body->tool ?? '', ['get_operation', 'get_site_overview', 'search_content'], true)
+            || (($body->tool ?? '') === 'read_ability' && ($body->args->name ?? '') === 'ai-puffer/wp-cli-read');
     }
 
     /**

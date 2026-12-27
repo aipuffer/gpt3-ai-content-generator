@@ -173,6 +173,10 @@ final class Registry
             try {
                 $plan = Cli::plan($input['command'] ?? '');
                 if ($plan['tool'] === 'cli_native') { return ($grant['access_level'] ?? '') !== 'trusted' || empty($grant['unattended']); }
+                // A featured upload also edits the parent post. Apply its existing publication policy.
+                if ($plan['tool'] === 'upload_media' && !empty($plan['args']->featured)) {
+                    return self::needs_approval('update_content', $grant, (object) ['id' => $plan['args']->parent]);
+                }
                 return self::needs_approval($plan['tool'], $grant, $plan['args']);
             } catch (\InvalidArgumentException $error) { return true; }
         }

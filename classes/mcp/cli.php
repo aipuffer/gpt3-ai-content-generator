@@ -90,6 +90,11 @@ final class Cli
         'NULLIF' => 2, 'DATEDIFF' => 2,
     ];
 
+    private const SIZE_FLAGS = ['tables', 'human-readable', 'network', 'all-tables-with-prefix', 'all-tables'];
+    private const SEARCH_SWITCHES = ['network', 'all-tables-with-prefix', 'all-tables', 'regex', 'table_column_once', 'one_line', 'matches_only', 'stats'];
+    private const IMPORT_FIELDS = ['title' => 'title', 'alt' => 'alt_text', 'caption' => 'caption', 'desc' => 'description',
+        'post_name' => 'slug', 'file_name' => 'filename', 'skip-duplicates' => 'skip_duplicates', 'featured_image' => 'featured'];
+
     /** Command => [read, capability, minimum/maximum positional arguments, accepted flags]. */
     private const NATIVE = [
         'plugin status' => [true, 'activate_plugins', 0, 1, []],
@@ -130,6 +135,8 @@ final class Cli
         'media image-size' => [true, 'upload_files', 0, 0, []],
         'db query' => [false, 'manage_options', 1, 1, ['expected-count']],
         'db tables' => [true, 'manage_options', 0, 0, []],
+        'db size' => [true, 'manage_options', 0, 0, self::SIZE_FLAGS],
+        'db search' => [true, 'manage_options', 1, 7, [...self::SEARCH_SWITCHES, 'limit', 'after-id']],
         'db prefix' => [true, 'manage_options', 0, 0, []],
         'db columns' => [true, 'manage_options', 1, 1, []],
         'config get' => [true, 'manage_options', 1, 1, []],
@@ -173,7 +180,7 @@ final class Cli
         'cron test' => [true, 'manage_options', 0, 0, []],
         'user list' => [true, 'list_users', 0, 0, ['role', 'search', 'number', 'offset']],
         'user get' => [true, 'list_users', 1, 1, []],
-        'user create' => [false, 'create_users', 2, 2, ['role', 'display_name', 'first_name', 'last_name']],
+        'user create' => [false, 'create_users', 2, 2, ['role', 'display_name', 'first_name', 'last_name', 'user_url']],
         'user update' => [false, 'edit_users', 1, 1, ['display_name', 'first_name', 'last_name', 'user_email', 'user_url', 'nickname', 'description', 'role']],
         'user delete' => [false, 'delete_users', 1, 1, ['reassign']],
         'user set-role' => [false, 'promote_users', 2, 2, []],
@@ -210,9 +217,9 @@ final class Cli
         'menu create' => [false, 'edit_theme_options', 1, 1, []],
         'menu item list' => [true, 'edit_theme_options', 1, 1, []],
         'menu item add-custom' => [false, 'edit_theme_options', 3, 3, ['position', 'parent-id', 'description', 'attr-title', 'target', 'classes', 'xfn']],
-        'menu item add-post' => [false, 'edit_theme_options', 2, 2, ['title', 'position', 'parent-id']],
-        'menu item add-term' => [false, 'edit_theme_options', 3, 3, ['title', 'position', 'parent-id']],
-        'menu item update' => [false, 'edit_theme_options', 1, 1, ['title', 'url', 'position', 'parent-id', 'description', 'attr-title', 'target', 'classes', 'xfn']],
+        'menu item add-post' => [false, 'edit_theme_options', 2, 2, ['title', 'position', 'parent-id', 'description', 'target', 'classes', 'attr-title', 'xfn']],
+        'menu item add-term' => [false, 'edit_theme_options', 3, 3, ['title', 'position', 'parent-id', 'description', 'target', 'classes', 'attr-title', 'xfn']],
+        'menu item update' => [false, 'edit_theme_options', 1, 1, ['title', 'url', 'link', 'position', 'parent-id', 'description', 'attr-title', 'target', 'classes', 'xfn']],
         'menu item delete' => [false, 'edit_theme_options', 1, 1, []],
         'menu location list' => [true, 'edit_theme_options', 0, 0, []],
         'menu location assign' => [false, 'edit_theme_options', 2, 2, []],
@@ -293,7 +300,12 @@ final class Cli
             $parts = explode('=', substr($token, 2), 2);
             $key = $parts[0];
             if (isset($flags[$key]) || !preg_match('/^[a-z][a-zA-Z0-9_-]*$/D', $key)) { throw new CliRefusal('invalid_or_duplicate_flag', 'Invalid or duplicate flag.'); }
-            if (in_array($key, ['porcelain', 'force', 'activate', 'deactivate', 'skip-delete', 'dry-run'], true)) {
+            $prefix = implode(' ', array_slice($words, 0, 2));
+            $switches = ['db size' => self::SIZE_FLAGS, 'db search' => self::SEARCH_SWITCHES, 'media import' => ['skip-duplicates', 'featured_image']];
+            if ($prefix === 'media import' && in_array($key, ['skip-copy', 'destination-dir', 'preserve-filetime'], true)) {
+                throw new CliRefusal('unsupported_flag', 'Only public HTTPS imports are supported. Local file paths and source timestamps are unavailable.');
+            }
+            if (in_array($key, $switches[$prefix] ?? [], true) || in_array($key, ['porcelain', 'force', 'activate', 'deactivate', 'skip-delete', 'dry-run'], true)) {
                 if (count($parts) !== 1 && !($key === 'porcelain' && $parts[1] === 'id' && array_slice($words, 0, 2) === ['media', 'import'])) {
                     throw new CliRefusal('unexpected_flag_value', 'Use boolean flags without a value.');
                 }
@@ -303,8 +315,8 @@ final class Cli
             elseif (isset($tokens[$index + 1]) && strncmp($tokens[$index + 1], '--', 2) !== 0) { $flags[$key] = $tokens[++$index]; }
             else {
                 // A bare unsupported switch (e.g. --all) must never invite a retry with an invented value.
-                $prefix = implode(' ', array_slice($words, 0, 2));
                 $known = self::NATIVE[implode(' ', array_slice($words, 0, 3))][4] ?? self::NATIVE[$prefix][4] ?? [];
+                if ($prefix === 'media import') { $known = array_merge(array_keys(self::IMPORT_FIELDS), ['post_id']); }
                 if (!in_array($key, $known, true) && !in_array($key, ['format', 'field', 'fields', 'expected-version', 'status', 'update',
                     's', 'post_type', 'post_status', 'paged', 'posts_per_page', 'author', 'year', 'monthnum', 'orderby', 'order', 'offset', 'post_title', 'post_content', 'post_excerpt', 'post_name',
                     'post_category', 'tags_input', 'featured_media', 'publish-at', 'title', 'alt', 'search', 'page', 'number', 'name', 'slug', 'description', 'parent'], true)) {
@@ -428,9 +440,22 @@ final class Cli
                 }
             } elseif ($group === 'media' && $action === 'import' && count($words) === 3) {
                 $tool = 'upload_media'; $read = false; $args['url'] = $words[2];
-                $consume(['title' => 'title', 'alt' => 'alt_text']);
+                $consume(self::IMPORT_FIELDS);
+                if (isset($flags['post_id'])) { $args['parent'] = $positive($flags['post_id']); unset($flags['post_id']); }
+                if (isset($args['featured']) && empty($args['parent'])) { throw new CliRefusal('invalid_command_arguments', '--featured_image requires --post_id.'); }
+                if (isset($args['filename']) && (validate_file($args['filename']) !== 0 || preg_match('~[/\\\\:]~', $args['filename']) || !sanitize_file_name($args['filename']) || strlen($args['filename']) > 180)) {
+                    throw new CliRefusal('invalid_command_arguments', 'Supply a short filename without a path.');
+                }
             }
             if (in_array($tool, ['create_draft', 'update_content'], true)) {
+                $options = ['comment_status', 'menu_order', 'post_parent', 'meta_input'];
+                if ($tool === 'create_draft') { $options[] = 'post_date'; }
+                foreach ($options as $option) {
+                    if (isset($flags[$option])) {
+                        $args['post_options'][$option] = $flags[$option];
+                        unset($flags[$option]);
+                    }
+                }
                 foreach (['post_category' => 'categories', 'tags_input' => 'tags'] as $flag => $field) {
                     if (isset($flags[$flag])) { $args[$field] = $flags[$flag] === '' ? [] : array_map($positive, explode(',', $flags[$flag])); unset($flags[$flag]); }
                 }
@@ -469,6 +494,11 @@ final class Cli
                     $reason = $unsupported_flags ? 'unsupported_flag' : 'argument_count';
                     // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- The fixed reason and static flag names are returned as signed JSON; HTML consumers escape when rendering.
                     throw new CliRefusal($reason, 'Invalid arguments. Supported flags: ' . implode(', ', $accepted));
+                }
+                if ($key === 'menu item update' && isset($flags['link'])) {
+                    if (isset($flags['url'])) { throw new CliRefusal('invalid_command_arguments', 'Pass either --link or --url.'); }
+                    $flags['url'] = $flags['link'];
+                    unset($flags['link']);
                 }
                 $tool = 'cli_native'; $read = $native_read;
                 $args = ['key' => $key, 'positionals' => $positionals, 'flags' => $flags, 'cap' => $cap, 'input_format' => $input_format]; $flags = []; break;
@@ -526,7 +556,9 @@ final class Cli
                         'litespeed-purge' => 'No argument or all clears the full cache. For one path use url https://your-site/path/ on this site. Never replace a targeted purge with all.',
                         'post-type list' => 'cli_content identifies eligible types for post list, get, create, update, publish and delete. Permissions still apply.',
                         'core version' => 'no flags', 'post get' => 'ID, --field or --fields (ID, post_title, post_name, post_type, post_content, post_excerpt, post_status, post_date_gmt or returned keys)', 'media list' => 's, paged, posts_per_page', 'term get' => 'taxonomy ID', 'term delete' => 'taxonomy ID',
-                        'post list' => 'post_type, post_status, s, author (ID), year, monthnum (1–12), orderby (ID, date, modified, title, name, author, menu_order, parent, comment_count), order (ASC or DESC), offset (skip before paging), paged, posts_per_page', 'post create' => 'post_title, post_content, post_excerpt, post_name, post_type, post_status=draft, post_category/tags_input (term IDs), featured_media', 'post update' => 'quoted expected-version plus post_title/post_content/post_excerpt/post_name/post_category/tags_input/featured_media OR post_status=publish|future, publish-at', 'media import' => 'title, alt', 'post meta update' => 'Attachment alt uses expected-version; use the owning plugin for protected metadata. Use --force only for an explicitly authorized field and change. Credential and connection metadata is never exposed.', 'term list' => 'search, page, number (1–100)', 'term create/update' => 'name, slug, description, parent'], 'format' => 'json default; ids/count on lists. No implicit shell expansion.']];
+                        'post list' => 'post_type, post_status, s, author (ID), year, monthnum (1–12), orderby (ID, date, modified, title, name, author, menu_order, parent, comment_count), order (ASC or DESC), offset (skip before paging), paged, posts_per_page', 'post create' => 'post_title, post_content, post_excerpt, post_name, post_type, post_status=draft, post_date (site-local YYYY-MM-DD HH:MM:SS), post_parent, menu_order, comment_status=open|closed, meta_input (JSON object of public scalar fields), post_category/tags_input (term IDs), featured_media', 'post update' => 'quoted expected-version plus post_title/post_content/post_excerpt/post_name/post_category/tags_input/featured_media/post_parent/menu_order/comment_status/meta_input (public scalar JSON object) OR post_status=publish|future, publish-at', 'media import' => 'Public HTTPS image. title, alt, post_id, post_name (attachment slug), file_name, caption, desc, featured_image (requires post_id), skip-duplicates (skip entire import on a matching image previously imported by this CLI). No local path or timestamp flags.',
+                        'db size' => 'Current site estimate including indexes. --tables for largest 200, --human-readable. All-table flags remain site scoped. Multisite only includes registered blog tables.',
+                        'db search' => 'TEXT [TABLE ...] searches standard posts/pages/attachments, public postmeta, comments, terms, term_taxonomy and basic site identity options only. Broad flags never expand beyond these fields. Network-wide searches are unavailable. Simple regex without groups. First match per field up to 100 characters. Follow each table cursor using TABLE --after-id=N. --limit=1..100 rows per table.', 'post meta update' => 'Attachment alt uses expected-version; use the owning plugin for protected metadata. Use --force only for an explicitly authorized field and change. Credential and connection metadata is never exposed.', 'term list' => 'search, page, number (1–100)', 'term create/update' => 'name, slug, description, parent'], 'format' => 'json default; ids/count on lists. No implicit shell expansion.']];
                 if (self::can_rollback_theme()) {
                     $out['result']['flags']['theme restore-backup'] = 'Premium workspace rollback only. Pass --expected-version from ai-puffer/theme-status.';
                 }
@@ -551,10 +583,15 @@ final class Cli
                     if ($preview && $plan['tool'] === 'create_draft' && !Operations::supports_post_type($plan['args']->post_type ?? 'post', true)) {
                         $out = Operations::unsupported_post_type($plan['args']->post_type);
                     } elseif ($preview && empty($operation['prepare'])) {
+                        if ($plan['tool'] === 'create_draft' && isset($plan['args']->post_options)) {
+                            self::post_fields($plan['args']->post_options, $plan['args']->post_type ?? 'post', null);
+                        }
                         return ['state' => 'pending_approval', 'actions_used' => 0, 'preview' => ['kind' => 'ability', 'title' => 'WP-CLI command', 'name' => self::WRITE, 'description' => 'One supported website command', 'risk' => 'publish', 'input' => $input['command']]];
                     } else {
                         $callback = $operation[$preview ? 'prepare' : 'run'];
-                        if ($plan['tool'] === 'create_draft') {
+                        if ($plan['tool'] === 'upload_media') {
+                            $out = Operations::import_cli_image($plan['args']);
+                        } elseif ($plan['tool'] === 'create_draft') {
                             $out = Operations::create_draft($plan['args'], [], true);
                         } elseif (in_array($plan['tool'], ['search_content', 'search_media', 'get_content', 'update_content', 'publish_content'], true)) {
                             $out = call_user_func($callback, $plan['args'], true);
@@ -651,7 +688,7 @@ final class Cli
             if ($plan['porcelain']) { $data = ['id' => $data['id'] ?? $data['data']['id'] ?? null]; }
             $json = wp_json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
             if (!is_string($json) || strlen($json) > 250000) { return Operations::$mutation_started ? self::native_unknown() : Operations::error('result_too_large', 'Narrow the list or read a specific field.'); }
-            return ['state' => 'succeeded', 'actions_used' => 1, 'result' => ['data_json' => $json]];
+            return ['state' => 'succeeded', 'actions_used' => $out['actions_used'], 'result' => ['data_json' => $json]];
         } catch (\InvalidArgumentException $error) {
             $out = self::refusal('unsupported_command', $error instanceof CliRefusal ? $error->reason : 'invalid_command_arguments', $error->getMessage());
             if ($error instanceof CliRefusal && $error->sql_function !== null) {
@@ -664,12 +701,61 @@ final class Cli
         }
     }
 
+    /** Only validated CLI fields reach the same post save as the ordinary content. */
+    public static function post_fields(array $options, string $type, ?\WP_Post $post): array
+    {
+        $fields = [];
+        foreach ($options as $name => $value) {
+            if ($name === 'comment_status' && in_array($value, ['open', 'closed'], true)) {
+                $fields[$name] = $value;
+            } elseif ($name === 'post_date' && !$post) {
+                $date = \DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $value, wp_timezone());
+                if (!$date || $date->format('Y-m-d H:i:s') !== $value || (int) $date->format('Y') < 1000) {
+                    throw new CliRefusal('invalid_command_arguments', 'Use a valid site-local date YYYY-MM-DD HH:MM:SS.');
+                }
+                $fields[$name] = $value;
+            } elseif ($name === 'menu_order' || $name === 'post_parent') {
+                $number = filter_var($value, FILTER_VALIDATE_INT, ['options' => ['min_range' => $name === 'menu_order' ? -2147483648 : 0, 'max_range' => $name === 'menu_order' ? 2147483647 : PHP_INT_MAX]]);
+                if ($number === false) { throw new CliRefusal('invalid_numeric_argument', 'Use a valid integer.'); }
+                if ($name === 'post_parent' && $number) {
+                    $parent = get_post($number);
+                    if (!$parent || $parent->post_type !== $type || in_array($parent->post_status, ['trash', 'auto-draft'], true)
+                        || !current_user_can('edit_post', $number) || ($post && ($post->ID === $number || in_array($post->ID, get_post_ancestors($parent), true)))) {
+                        throw new CliRefusal('invalid_command_arguments', 'Choose an editable parent of the same type outside this subtree.');
+                    }
+                }
+                $fields[$name] = $number;
+            } elseif ($name === 'meta_input') {
+                $meta = json_decode($value, false, 3);
+                if (!is_object($meta) || !(array) $meta || count((array) $meta) > 20) {
+                    throw new CliRefusal('invalid_command_arguments', 'Use a JSON object with 1 to 20 public fields.');
+                }
+                foreach ($meta as $key => $entry) {
+                    if (!preg_match('/^[a-zA-Z][a-zA-Z0-9_-]{0,190}$/D', $key) || Guard::private_key($key) || is_protected_meta($key, 'post')
+                        || ($post ? !self::allows_meta($post, $key) : self::has_meta_policy($type, $key))) {
+                        throw new CliRefusal('protected_metadata_key', 'Use the authorized metadata operation for this field.');
+                    }
+                    if (!is_scalar($entry) || (is_string($entry) && (is_serialized($entry) || sanitize_textarea_field($entry) !== $entry))) {
+                        throw new CliRefusal('invalid_command_arguments', 'Use plain text, numbers or booleans for metadata.');
+                    }
+                    $fields[$name][$key] = (string) $entry;
+                }
+            } else { throw new CliRefusal('invalid_command_arguments', 'Check wp help for accepted post options.'); }
+        }
+        return $fields;
+    }
+
+    private static function has_meta_policy(string $type, string $key): bool
+    {
+        return has_filter("auth_post_meta_{$key}_for_{$type}") || has_filter("auth_post_meta_{$key}")
+            || registered_meta_key_exists('post', $key, $type) || registered_meta_key_exists('post', $key);
+    }
+
     /** Raw fields require object edit access. Respect field owners even for unregistered keys with auth filters. */
     private static function allows_meta(\WP_Post $post, string $key, string $capability = 'edit_post_meta'): bool
     {
         if (!$key || strlen($key) > 200 || Guard::private_key($key)) { return false; }
-        if (has_filter("auth_post_meta_{$key}_for_{$post->post_type}") || has_filter("auth_post_meta_{$key}")
-            || registered_meta_key_exists('post', $key, $post->post_type) || registered_meta_key_exists('post', $key)) {
+        if (self::has_meta_policy($post->post_type, $key)) {
             return current_user_can($capability, $post->ID, $key);
         }
         return current_user_can('edit_post', $post->ID);
@@ -979,6 +1065,7 @@ final class Cli
                     }
                 }
             } elseif ($field === 'url') { $value = esc_url_raw($value); if ($value === '') { return Operations::error('invalid_url'); } }
+            elseif ($field === 'classes') { $value = implode(' ', array_map('sanitize_html_class', preg_split('/\s+/', trim($value)))); }
             elseif ($field === 'target' && !in_array($value, ['', '_blank', '_self'], true)) { return Operations::error('invalid_input'); }
             else { $value = sanitize_text_field($value); }
             $data['menu-item-' . $field] = $value;
@@ -1107,11 +1194,117 @@ final class Cli
         }
     }
 
+    /** Size is an estimate for the connected site. Never include sibling sites or unprefixed tables. */
+    private static function database_size(array $flags): array
+    {
+        global $wpdb;
+        $core = array_flip($wpdb->tables(is_multisite() ? 'blog' : 'all'));
+        $wide = isset($flags['all-tables-with-prefix']) || isset($flags['all-tables']);
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Live storage statistics for the connected prefix.
+        $tables = $wpdb->get_results($wpdb->prepare('SHOW TABLE STATUS LIKE %s', $wpdb->esc_like($wpdb->prefix) . '%'), ARRAY_A);
+        if ($wpdb->last_error || !$wpdb->prefix || !is_array($tables)) { return Operations::error('database_unavailable'); }
+        $total = 0; $items = [];
+        foreach ($tables as $table) {
+            $name = $table['Name'];
+            if (!$table['Engine'] || strpos($name, $wpdb->prefix) !== 0 || !preg_match('/^[a-zA-Z0-9_]+$/D', $name)) { continue; }
+            if (!isset($core[$name]) && (!$wide || is_multisite() || preg_match('/^[0-9]+_/', substr($name, strlen($wpdb->prefix))))) { continue; }
+            $bytes = (int) $table['Data_length'] + (int) $table['Index_length'];
+            $total += $bytes;
+            $item = ['table' => $name, 'bytes' => $bytes];
+            if (isset($flags['human-readable'])) { $item['size'] = size_format($bytes, 2); }
+            $items[] = $item;
+        }
+        $data = ['scope' => $wide && !is_multisite() ? 'Current site prefix only' : 'Current site registered tables only',
+            'estimated_bytes' => $total, 'table_count' => count($items)];
+        if (isset($flags['human-readable'])) { $data['size'] = size_format($total, 2); }
+        if (isset($flags['tables'])) {
+            usort($items, static function ($a, $b) { return $b['bytes'] <=> $a['bytes']; });
+            $data['items'] = array_slice($items, 0, 200);
+            $data['truncated'] = count($items) > 200;
+        }
+        return $data;
+    }
+
+    /** Search bounded pages of authorized text. Never return a surrounding secret or serialized setting. */
+    private static function database_search(array $p, array $flags): array
+    {
+        global $wpdb;
+        $term = array_shift($p);
+        if ($term === '' || strlen($term) > 160) { return Operations::error('invalid_input', 'Use 1–160 bytes of search text.'); }
+        $regex = isset($flags['regex']);
+        if ($regex && (strpbrk($term, '()~') !== false || preg_match('/[\\\\][CK]/', $term))) {
+            return Operations::error('invalid_input', 'Use a simple pattern without groups, ~ or byte escapes.');
+        }
+        $pattern = '~(*LIMIT_MATCH=10000)(*LIMIT_RECURSION=128)' . ($regex ? $term : preg_quote($term, '~')) . '~u';
+        if ($regex && @preg_match($pattern, '') !== 0) { return Operations::error('invalid_input', 'Use a valid nonempty pattern.'); }
+        $tables = array_intersect_key(self::database_tables(), array_flip(['posts', 'comments', 'terms', 'term_taxonomy', 'options', 'postmeta']));
+        $selected = [];
+        foreach ($p as $table) {
+            foreach ($tables as $key => $schema) {
+                if ($table === $key || $table === $schema['table']) { $selected[$key] = $schema; continue 2; }
+            }
+            return Operations::error('permission_denied', 'Choose a searchable site table from wp help db search.');
+        }
+        if (isset($flags['after-id']) && (count($selected) !== 1 || !ctype_digit($flags['after-id']))) {
+            return Operations::error('invalid_input', 'Resume one table with a numeric --after-id.');
+        }
+        $limit = $flags['limit'] ?? '30';
+        if (!ctype_digit($limit) || (int) $limit < 1 || (int) $limit > 100) { return Operations::error('invalid_input', 'Use --limit=1 to 100.'); }
+        $items = []; $next = []; $scanned = 0; $matches = 0; $skipped = 0; $previous = '';
+        foreach (($selected ?: $tables) as $key => $schema) {
+            $cursor = (int) ($flags['after-id'] ?? 0);
+            if ($matches >= 100) { $next[$schema['table']] = $cursor; continue; }
+            $columns = array_diff($schema['search'], ['guid']);
+            $fields = array_intersect($schema['columns'], ['ID', 'post_id', 'meta_key', 'option_name', 'comment_approved', $schema['id']]);
+            foreach ($columns as $column) { $fields[] = "IF(OCTET_LENGTH(`$column`) <= 65536, `$column`, NULL) AS `$column`"; }
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Only fixed schema entries above supply identifiers.
+            $rows = $wpdb->get_results($wpdb->prepare('SELECT ' . implode(',', $fields) . ' FROM `' . $schema['table'] . '` WHERE `' . $schema['id'] . '` > %d ORDER BY `' . $schema['id'] . '` LIMIT %d', $cursor, (int) $limit + 1), ARRAY_A);
+            if ($wpdb->last_error || !is_array($rows)) { return Operations::error('database_unavailable'); }
+            foreach ($rows as $index => $row) {
+                if ($index >= (int) $limit || $matches >= 100) { $next[$schema['table']] = $cursor; break; }
+                $cursor = (int) $row[$schema['id']];
+                if (($key === 'options' && !in_array($row['option_name'], ['blogname','blogdescription','home','siteurl'], true))
+                    || ($key === 'postmeta' && (is_protected_meta($row['meta_key'], 'post') || is_serialized($row['meta_value'])))
+                    || !self::database_row_visible($key, $row)) { continue; }
+                if (in_array($key, ['posts', 'postmeta'], true) && !in_array(get_post_type((int) ($row['ID'] ?? $row['post_id'])), ['post', 'page', 'attachment'], true)) { continue; }
+                $scanned++;
+                foreach ($columns as $column) {
+                    if (!isset($row[$column])) { $skipped++; continue; }
+                    $hit = @preg_match($pattern, $row[$column], $found);
+                    if ($hit === false || ($hit && $found[0] === '')) { return Operations::error('invalid_input', 'Pattern too complex or empty. Narrow your search.'); }
+                    if (!$hit) { continue; }
+                    $matches++;
+                    $label = $schema['table'] . ':' . $column;
+                    $text = mb_substr($found[0], 0, 100);
+                    if (isset($flags['matches_only'])) { $items[] = $text; }
+                    elseif (isset($flags['one_line'])) { $items[] = $label . ':' . $cursor . ':' . str_replace(["\r", "\n"], ' ', $text); }
+                    else {
+                        $item = ['id' => $cursor, 'match' => $text];
+                        if (!isset($flags['table_column_once']) || $previous !== $label) { $item += ['table' => $schema['table'], 'column' => $column]; }
+                        $items[] = $item;
+                    }
+                    $previous = $label;
+                }
+            }
+        }
+        $result = ['scope' => 'Current site only. Standard posts, pages, attachments, public post metadata, comments, terms and site identity settings. First match per field.', 'items' => $items,
+            'next_after_id_by_table' => $next, 'skipped_large_or_null_fields' => $skipped];
+        if (isset($flags['stats'])) { $result['stats'] = ['visible_rows_scanned' => $scanned, 'matching_fields' => $matches]; }
+        return $result;
+    }
+
     private static function database(array $args, bool $preview): array
     {
         global $wpdb;
         $key = $args['key']; $p = $args['positionals'];
         $ok = static function (array $data): array { return ['state' => 'succeeded', 'actions_used' => 1, 'result' => $data]; };
+        if ($key === 'db size' || $key === 'db search') {
+            if (isset($args['flags']['network']) && is_multisite()) {
+                return Operations::error('permission_denied', 'Select one connected site at a time. Network-wide access is not granted.');
+            }
+            $data = $key === 'db size' ? self::database_size($args['flags']) : self::database_search($p, $args['flags']);
+            return isset($data['state']) ? $data : $ok($data);
+        }
         if ($key === 'db prefix') { return $ok(['prefix' => $wpdb->prefix]); }
         if ($key === 'db tables') {
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Bounded names only, current WordPress prefix escaped and prepared.
@@ -2181,14 +2374,18 @@ final class Cli
             return ($saved[$slug]['capabilities'] ?? null) === $caps ? $ok(['name' => $slug, 'updated' => true]) : self::native_unknown();
         }
         if ($key === 'user create') {
+            if (isset($f['user_url'])) {
+                $f['user_url'] = esc_url_raw($f['user_url'], ['https', 'http']);
+                if (!$f['user_url'] || !wp_parse_url($f['user_url'], PHP_URL_HOST) || strlen($f['user_url']) > 100) { return Operations::error('invalid_url'); }
+            }
             $login = $p[0]; $email = $p[1]; $role_name = $f['role'] ?? 'subscriber'; $role = get_role($role_name);
             if (sanitize_user($login, true) !== $login || $login === '' || strlen($login) > 60 || !is_email($email) || username_exists($login) || email_exists($email)) { return Operations::error('invalid_or_existing_user'); }
             if (!$role || !current_user_can('promote_users') || !$can_grant($role->capabilities)) { return Operations::error('permission_denied'); }
             if ($preview) { return $pending; }
             Operations::$mutation_started = true;
-            $new = wp_insert_user(wp_slash(['user_login' => $login, 'user_email' => $email, 'user_pass' => wp_generate_password(32, true, true), 'role' => $role_name] + array_intersect_key($f, array_flip(['display_name', 'first_name', 'last_name']))));
+            $new = wp_insert_user(wp_slash(['user_login' => $login, 'user_email' => $email, 'user_pass' => wp_generate_password(32, true, true), 'role' => $role_name] + array_intersect_key($f, array_flip(['display_name', 'first_name', 'last_name', 'user_url']))));
             $fresh = !is_wp_error($new) ? get_userdata($new) : null;
-            return !$fresh || !in_array($role_name, $fresh->roles, true) ? self::native_unknown() : $ok($user_data($fresh) + ['credentials' => 'No password returned. Use WordPress password reset if sign-in is needed.']);
+            return !$fresh || (isset($f['user_url']) && $fresh->user_url !== $f['user_url']) || !in_array($role_name, $fresh->roles, true) ? self::native_unknown() : $ok($user_data($fresh) + ['credentials' => 'No password returned. Use WordPress password reset if sign-in is needed.']);
         }
         $user = ctype_digit($p[0]) ? get_user_by('id', (int) $p[0]) : (get_user_by('login', $p[0]) ?: get_user_by('email', $p[0]));
         if (!$user) { return Operations::error('user_not_found'); }

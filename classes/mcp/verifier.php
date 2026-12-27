@@ -27,8 +27,7 @@ final class Verifier {
 	 * @param callable $header   Returns a request header value or null.
 	 * @return array
 	 */
-	public static function verify( $raw_body, $header ) {
-		$config  = Store::config();
+	public static function verify( $raw_body, $header, array $config ) {
 		$key_id  = (string) $header( 'X-AIPKit-Agent-Key' );
 		$grantid = (string) $header( 'X-AIPKit-Agent-Grant' );
 		$time    = (string) $header( 'X-AIPKit-Agent-Time' );

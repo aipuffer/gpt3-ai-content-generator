@@ -18,35 +18,21 @@ final class BridgeClient {
 	 * The site's Ed25519 key pair for signing requests to the bridge, created once; the secret key is stored
 	 * encrypted. Registration sends the public key; the Cloud site token authorizes replacing it.
 	 */
-	/** Cached for the request, so signing an answer never needs the database (core edit contract §2.2 T3). */
-	private static $keypair = [];
+    /** Capture this registration's signer before mutation, even if the operation disconnects it. */
+    public static function outcome_signer(array $config): \Closure {
+        $secret = self::callback_keypair($config)['secret'];
+        return static function (string $canonical) use ($secret): string {
+            return Store::b64url_encode(sodium_crypto_sign_detached($canonical, $secret));
+        };
+    }
 
-	/** Loads the signing keypair before any mutation (quarantine-safe completion). */
-	public static function preload() {
-		self::callback_keypair();
-	}
-
-	private static function callback_keypair() {
-		 $cache = hash('sha256', serialize([get_current_blog_id(), home_url(), Store::config()['callback_secret'] ?? '', wp_salt('auth')]));
-        if (!isset(self::$keypair[$cache])) { self::$keypair[$cache] = self::load_keypair(); }
-        return self::$keypair[$cache];
-	}
-
-	private static function load_keypair() {
-		$config = Store::config();
-		if ( ! empty( $config['callback_secret'] ) ) {
-			$secret = Store::decrypt( $config['callback_secret'], 'site-callback-key' );
-			if ( is_string( $secret ) && SODIUM_CRYPTO_SIGN_SECRETKEYBYTES === strlen( $secret ) ) {
-				return array( 'secret' => $secret, 'public' => sodium_crypto_sign_publickey_from_secretkey( $secret ) );
-			}
-		}
-        throw new \RuntimeException('mcp_callback_unavailable');
-	}
-
-	/** Signs an executor answer with the site's registered key (authenticated outcomes). */
-	public static function sign_outcome( $canonical ) {
-		return Store::b64url_encode( sodium_crypto_sign_detached( $canonical, self::callback_keypair()['secret'] ) );
-	}
+    private static function callback_keypair(array $config): array {
+        $secret = empty($config['callback_secret']) ? null : Store::decrypt($config['callback_secret'], 'site-callback-key');
+        if (!is_string($secret) || SODIUM_CRYPTO_SIGN_SECRETKEYBYTES !== strlen($secret)) {
+            throw new \RuntimeException('mcp_callback_unavailable');
+        }
+        return ['secret' => $secret, 'public' => sodium_crypto_sign_publickey_from_secretkey($secret)];
+    }
 
 	private static function request( $method, $path, $body = null, $timeout = 15, $answers = array() ) {
 		$token = Store::site_token();
@@ -75,7 +61,7 @@ final class BridgeClient {
 			$canonical = implode( "\n", array( 'aipkit-site-v1', strtoupper( $method ), $path, (string) $time, $nonce, hash( 'sha256', isset( $args['body'] ) ? $args['body'] : '' ), (string) $config['site_id'] ) );
 			$args['headers']['X-AIPKit-Site-Time']      = (string) $time;
 			$args['headers']['X-AIPKit-Site-Nonce']     = $nonce;
-			$args['headers']['X-AIPKit-Site-Signature'] = Store::b64url_encode( sodium_crypto_sign_detached( $canonical, self::callback_keypair()['secret'] ) );
+			$args['headers']['X-AIPKit-Site-Signature'] = Store::b64url_encode( sodium_crypto_sign_detached( $canonical, self::callback_keypair($config)['secret'] ) );
 		}
 		$res = wp_remote_request( Store::bridge_url() . $path, $args );
 		if ( is_wp_error( $res ) ) {
@@ -113,6 +99,7 @@ final class BridgeClient {
         if (empty($config['callback_secret'])) {
             $pair = sodium_crypto_sign_keypair();
             Store::update_config(['callback_secret' => Store::encrypt(sodium_crypto_sign_secretkey($pair), 'site-callback-key')]);
+            $config = Store::config();
         }
 		$data = self::request(
 			'POST',
@@ -129,7 +116,7 @@ final class BridgeClient {
 					admin_url( 'admin-ajax.php?action=aipkit_mcp_execute' ),
 				),
 				// Every later request to the bridge is signed with this key (signed callbacks).
-				'callback_public_key' => Store::b64url_encode( self::callback_keypair()['public'] ),
+				'callback_public_key' => Store::b64url_encode( self::callback_keypair($config)['public'] ),
 				// What this plugin version can run: the bridge offers assistants only these operations.
 				'contract'       => Registry::CONTRACT,
 				'operations'     => Registry::report(),
