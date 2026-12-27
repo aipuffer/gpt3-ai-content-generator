@@ -147,7 +147,7 @@ final class Operations
 
     private static function content_version(\WP_Post $post, array $terms): string
     {
-        return $post->post_modified_gmt . '|' . substr(hash('sha256', $post->post_title . "\0" . $post->post_content . "\0" . $post->post_excerpt . "\0" . $post->post_status . "\0" . $post->post_name . "\0" . $post->post_date_gmt . "\0" . $post->post_parent . "\0" . $post->menu_order . "\0" . $post->comment_status . "\0" . wp_json_encode($terms) . "\0" . (int) get_post_thumbnail_id($post->ID)), 0, 16);
+        return $post->post_modified_gmt . '|' . substr(hash('sha256', $post->post_title . "\0" . $post->post_content . "\0" . $post->post_excerpt . "\0" . $post->post_status . "\0" . $post->post_name . "\0" . $post->post_date_gmt . "\0" . $post->post_parent . "\0" . $post->menu_order . "\0" . $post->comment_status . "\0" . $post->ping_status . "\0" . wp_json_encode($terms) . "\0" . (int) get_post_thumbnail_id($post->ID)), 0, 16);
     }
 
     private static function item(\WP_Post $post): array
@@ -264,6 +264,7 @@ final class Operations
             foreach (['author', 'year', 'monthnum'] as $key) {
                 if (isset($args->$key)) { $query[$key] = $args->$key; }
             }
+            $query += $args->filters ?? [];
             // WP_Query ignores paged when offset is set.
             if (isset($args->offset)) {
                 $query['offset'] = $args->offset + (($args->page ?? 1) - 1) * ($args->per_page ?? 20);
@@ -284,13 +285,21 @@ final class Operations
             if (isset($args->$key) && (!is_int($args->$key) || $args->$key < 1 || $args->$key > $max)) { return self::error('invalid_input'); }
         }
         $page = $args->page ?? 1;
+        $custom = [];
+        if ($cli && isset($args->public_field)) {
+            if (!Cli::public_filter_allowed($args->post_type ?? 'post', $args->public_field)) { return self::error('permission_denied'); }
+            $condition = ['key' => $args->public_field, 'compare' => 'EXISTS'];
+            if (isset($args->public_value)) { $condition = ['key' => $args->public_field, 'value' => $args->public_value, 'compare' => '=']; }
+            $custom['meta_query'] = [$condition];
+        }
         $query = new \WP_Query(['post_type' => $args->post_type ?? 'post', 'post_status' => !isset($args->status) || $args->status === 'any' ? $statuses : $args->status,
             's' => $args->query ?? '', 'posts_per_page' => $args->per_page ?? 20, 'paged' => $page,
-            'perm' => 'readable'] + self::list_query($args, $cli, 'modified'));
+            'perm' => 'readable'] + self::list_query($args, $cli, 'modified') + $custom);
         $items = [];
         $preview = trim($args->query ?? '') !== '' || $query->found_posts <= 5;
         foreach ($query->posts as $post) {
             if ($post->post_type !== ($args->post_type ?? 'post') || !self::can_read_post($post)) { continue; }
+            if ($cli && isset($args->public_field) && !current_user_can('edit_post_meta', $post->ID, $args->public_field)) { continue; }
             $item = self::item($post);
             $item['has_blocks'] = has_blocks($post);
             // Small public texts only. Never render shortcodes, dynamic blocks or theme filters.
@@ -367,7 +376,7 @@ final class Operations
 
     private static function saved_options(object $saved, array $fields): bool
     {
-        foreach (['post_parent', 'menu_order', 'comment_status', 'post_date'] as $field) {
+        foreach (['post_parent', 'menu_order', 'comment_status', 'ping_status', 'post_date'] as $field) {
             if (isset($fields[$field]) && (string) $saved->$field !== (string) $fields[$field]) { return false; }
         }
         foreach ($fields['meta_input'] ?? [] as $key => $value) {
@@ -378,6 +387,19 @@ final class Operations
 
     public static function create_draft(object $args, array $grant = [], bool $cli = false): array
     {
+        if ($cli && isset($args->source_id)) {
+            $source = get_post($args->source_id);
+            if (!$source || !self::can_read_post($source) || !current_user_can('edit_post', $source->ID)
+                || !in_array($source->post_type, ['post', 'page'], true) || $source->post_status === 'trash'
+                || ($args->post_type ?? $source->post_type) !== $source->post_type) { return self::error('permission_denied'); }
+            $error = Engines::preserve_blocks($source, 'input', ['content']);
+            if ($error) { return $error; }
+            $args = clone $args;
+            $args->post_type = $source->post_type;
+            $args->title = $args->title ?? $source->post_title;
+            $args->content = $args->content ?? $source->post_content;
+            $args->excerpt = $args->excerpt ?? $source->post_excerpt;
+        }
         $type = $args->post_type ?? 'post';
         if (!self::supports_post_type($type, $cli)) { return is_string($type) && post_type_exists($type) ? self::unsupported_post_type($type) : self::error('invalid_input'); }
         if (!current_user_can(get_post_type_object($type)->cap->create_posts)) { return self::error('permission_denied'); }
@@ -415,7 +437,11 @@ final class Operations
             && !current_user_can(get_post_type_object($post->post_type)->cap->publish_posts)) { return self::error('permission_denied'); }
         if (!hash_equals(self::version($post), $args->version)) { return ['state' => 'conflict', 'actions_used' => 0, 'error' => ['code' => 'content_changed', 'message' => 'This content changed since it was read. Read it again before editing or publishing.']]; }
         $allowed = ['id', 'version', 'request_key', 'title', 'content', 'excerpt', 'slug', 'categories', 'tags', 'featured_media'];
-        if ($cli) { $allowed[] = 'post_options'; }
+        if ($cli) {
+            $allowed[] = 'post_options';
+            $allowed[] = 'expected_type';
+            if (isset($args->expected_type) && $args->expected_type !== $post->post_type) { return self::error('invalid_input'); }
+        }
         if (array_diff(array_keys(get_object_vars($args)), $allowed)) { return self::error('invalid_input'); }
         if (property_exists($args, 'content')) {
             $error = Engines::preserve_blocks($post, 'input', ['content']);
@@ -451,7 +477,7 @@ final class Operations
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Confirm the saved row before committing.
             $saved = $wpdb->get_row($wpdb->prepare("SELECT * FROM {$wpdb->posts} WHERE ID = %d", $args->id));
             if (!$saved || !self::saved_options($saved, $fields) || $saved->post_status !== $row->post_status || $saved->post_type !== $row->post_type
-                || (int) $saved->post_author !== (int) $row->post_author || $saved->post_date_gmt !== $row->post_date_gmt) { return ['state' => 'unknown', 'actions_used' => 0]; }
+                || (int) $saved->post_author !== (int) $row->post_author || $saved->post_date_gmt !== ($fields['post_date_gmt'] ?? $row->post_date_gmt)) { return ['state' => 'unknown', 'actions_used' => 0]; }
             if (isset($args->featured_media) && (int) get_post_thumbnail_id($args->id) !== $args->featured_media) { return ['state' => 'unknown', 'actions_used' => 0]; }
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- End the short post update transaction; the operation journal still governs at-most-once delivery.
             if ($wpdb->query('COMMIT') === false) { return ['state' => 'unknown', 'actions_used' => 0]; }
@@ -465,16 +491,22 @@ final class Operations
     }
 
     /** Explicit timezone required; never silently publish an already-passed scheduled date. */
-    private static function publication_fields(object $args)
+    private static function publication_fields(object $args, bool $cli)
     {
-        if (!property_exists($args, 'publish_at')) { return ['post_status' => 'publish']; }
+        $changes = [];
+        if ($cli && isset($args->title)) {
+            $title = wp_strip_all_tags($args->title);
+            if (trim($title) === '' || mb_strlen($title) > 300) { return new \WP_Error('invalid_input'); }
+            $changes['post_title'] = $title;
+        }
+        if (!property_exists($args, 'publish_at')) { return $changes + ['post_status' => 'publish']; }
         if (!is_string($args->publish_at) || !preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))$/D', $args->publish_at)) { return new \WP_Error('invalid_schedule'); }
         $date = \DateTimeImmutable::createFromFormat('!Y-m-d\TH:i:sP', $args->publish_at);
         $errors = \DateTimeImmutable::getLastErrors();
         $canonical = preg_replace('/Z$/', '+00:00', $args->publish_at);
         if (!$date || $date->format('Y-m-d\TH:i:sP') !== $canonical || ($errors && ($errors['warning_count'] || $errors['error_count'])) || $date->getTimestamp() < time() + 60) { return new \WP_Error('invalid_schedule'); }
         $gmt = $date->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s');
-        return ['post_status' => 'future', 'edit_date' => true, 'post_date_gmt' => $gmt, 'post_date' => get_date_from_gmt($gmt)];
+        return $changes + ['post_status' => 'future', 'edit_date' => true, 'post_date_gmt' => $gmt, 'post_date' => get_date_from_gmt($gmt)];
     }
 
     /** Scope errors are not permission errors. Check an item's capability before revealing its type. */
@@ -495,7 +527,8 @@ final class Operations
         $offset = $args->offset ?? 0;
         $source = self::supports_post_type($post->post_type) || post_type_supports($post->post_type, 'editor') ? $post->post_content : '';
         $content = mb_substr($source, $offset, 20000);
-        return self::ok(self::item($post) + ['content' => $content, 'offset' => $offset,
+        $discussion = $cli ? ['ping_status' => $post->ping_status, 'comment_status' => $post->comment_status] : [];
+        return self::ok(self::item($post) + $discussion + ['content' => $content, 'offset' => $offset,
             'next_offset' => $offset + mb_strlen($content) < mb_strlen($source) ? $offset + mb_strlen($content) : null]);
     }
 
@@ -507,10 +540,13 @@ final class Operations
         if (!self::supports_post_type($post->post_type, $cli)) { return self::unsupported_post_type($post->post_type); }
         if (!current_user_can(get_post_type_object($post->post_type)->cap->publish_posts)) { return self::error('permission_denied'); }
         if (!hash_equals(self::version($post), $args->version)) { return ['state' => 'conflict', 'actions_used' => 0, 'error' => ['code' => 'content_changed', 'message' => 'This content changed since it was read. Read it again before editing or publishing.']]; }
+        if ($cli && $post->post_status === 'publish' && isset($args->title) && !isset($args->publish_at)) {
+            return self::update_preview($args, true);
+        }
         if (!in_array($post->post_status, ['draft', 'pending'], true)) { return self::error('invalid_status'); }
-        $fields = self::publication_fields($args);
+        $fields = self::publication_fields($args, $cli);
         if (is_wp_error($fields)) { return self::error($fields->get_error_code()); }
-        return ['state' => 'pending_approval', 'actions_used' => 0, 'preview' => array_merge(self::item($post), ['preview_url' => get_preview_post_link($post), 'publication_date_gmt' => $fields['post_date_gmt'] ?? null, 'scheduled' => $fields['post_status'] === 'future'])];
+        return ['state' => 'pending_approval', 'actions_used' => 0, 'preview' => array_merge(self::item($post), ['title' => $fields['post_title'] ?? $post->post_title, 'preview_url' => get_preview_post_link($post), 'publication_date_gmt' => $fields['post_date_gmt'] ?? null, 'scheduled' => $fields['post_status'] === 'future'])];
     }
 
     /**
@@ -522,6 +558,9 @@ final class Operations
         global $wpdb;
         self::$mutation_started = false;
         if (!is_int($args->id ?? null)) { return self::error('invalid_input'); }
+        if ($cli && isset($args->title) && !isset($args->publish_at) && get_post_status($args->id) === 'publish') {
+            return self::update($args, true);
+        }
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- Transaction and post-row locking require actual database state; WordPress owns the table and post IDs are prepared.
         if ($wpdb->query('START TRANSACTION') === false) { return self::error('site_unavailable'); }
         try {
@@ -534,20 +573,20 @@ final class Operations
             if (!self::supports_post_type($post->post_type, $cli) || !current_user_can('edit_post', $post->ID) || !current_user_can(get_post_type_object($post->post_type)->cap->publish_posts)) { return self::error('permission_denied'); }
             if (!is_string($args->version ?? null) || !hash_equals(self::version($post), $args->version)) { return ['state' => 'conflict', 'actions_used' => 0, 'error' => ['code' => 'content_changed', 'message' => 'This content changed since it was read. Read it again before editing or publishing.']]; }
             if (!in_array($post->post_status, ['draft', 'pending'], true)) { return self::error('invalid_status'); }
-            $fields = self::publication_fields($args);
+            $fields = self::publication_fields($args, $cli);
             if (is_wp_error($fields)) { return self::error($fields->get_error_code()); }
             clean_post_cache($post->ID);
             self::$mutation_started = true;
             // Drafts may have no slug, or share one with another draft. The
             // normal save path generates a unique permalink when publishing.
-            $published = wp_update_post($fields + ['ID' => $post->ID], true);
+            $published = wp_update_post(wp_slash($fields + ['ID' => $post->ID]), true);
             if (is_wp_error($published) || !$published) { return ['state' => 'unknown', 'actions_used' => 0]; }
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Transaction and post-row locking require actual database state; WordPress owns the table and post IDs are prepared.
             $saved = $wpdb->get_row($wpdb->prepare("SELECT * FROM {$wpdb->posts} WHERE ID = %d", $post->ID));
             if (!$saved || $saved->post_status !== $fields['post_status']
                 || (isset($fields['post_date_gmt']) && $saved->post_date_gmt !== $fields['post_date_gmt'])) { return ['state' => 'unknown', 'actions_used' => 0]; }
             foreach (['post_title', 'post_content', 'post_excerpt', 'post_type', 'post_author'] as $field) {
-                if ((string) $saved->$field !== (string) $post->$field) { return ['state' => 'unknown', 'actions_used' => 0]; }
+                if ((string) $saved->$field !== (string) ($fields[$field] ?? $post->$field)) { return ['state' => 'unknown', 'actions_used' => 0]; }
             }
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- Transaction and post-row locking require actual database state; WordPress owns the table and post IDs are prepared.
             if ($wpdb->query('COMMIT') === false) { return ['state' => 'unknown', 'actions_used' => 0]; }
@@ -631,7 +670,7 @@ final class Operations
             if (isset($args->$name) && (!is_int($args->$name) || $args->$name < 1 || $args->$name > $max)) { return self::error('invalid_input'); }
         }
         $page = $args->page ?? 1;
-        $query = new \WP_Query(['post_type' => 'attachment', 'post_status' => 'inherit', 'post_mime_type' => 'image',
+        $query = new \WP_Query(['post_type' => 'attachment', 'post_status' => 'inherit', 'post_mime_type' => $cli ? ($args->image_mime ?? 'image') : 'image',
             's' => $args->query ?? '', 'posts_per_page' => $args->per_page ?? 20, 'paged' => $page, 'perm' => 'readable'] + self::list_query($args, $cli, 'ID'));
         $items = [];
         foreach ($query->posts as $post) { if (current_user_can('read_post', $post->ID)) { $items[] = self::media_item($post); } }
