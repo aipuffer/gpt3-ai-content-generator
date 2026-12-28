@@ -13,6 +13,10 @@ if ( ! defined( 'ABSPATH' ) ) {
 final class Verifier {
 	const SKEW      = 300;
 
+    private static function milliseconds(float $seconds): int {
+        return (int) max(0, min(120000, round($seconds * 1000)));
+    }
+
 	private static function fail( $status, $code, $message ) {
 		return array(
 			'ok'      => false,
@@ -35,9 +39,11 @@ final class Verifier {
 		$sig     = Store::b64url_decode( (string) $header( 'X-AIPKit-Agent-Signature' ) );
 		$mac     = (string) $header( 'X-AIPKit-Agent-MAC' );
 
+		$started = microtime(true);
 		if (!function_exists('sodium_crypto_sign_verify_detached') || empty( $config['site_id'] ) || !Schema::ready()) {
 			return self::fail( 409, 'site_not_registered', 'This site is not registered with the bridge.' );
 		}
+		$schema = microtime(true);
 		$public_key = null;
 		foreach ( isset( $config['signing_keys'] ) ? (array) $config['signing_keys'] : array() as $key ) {
 			if ( isset( $key['key_id'], $key['public_key'] ) && hash_equals( (string) $key['key_id'], $key_id ) ) {
@@ -66,10 +72,12 @@ final class Verifier {
 		if ( '' === $secret || ! hash_equals( $expected, $mac ) ) {
 			return self::fail( 401, 'invalid_signature', 'Grant check failed.' );
 		}
+		$authenticated_at = microtime(true);
 		// Claimed only after both authenticity checks pass, so forged requests can't fill the table.
 		if ( ! Journal::nonce( $nonce ) ) {
 			return self::fail( 401, 'replay', 'This request was already received.' );
 		}
+		$claimed = microtime(true);
 		$body = json_decode( $raw_body );
 
 		if ( ! is_object( $body ) || ! isset( $body->operation_id, $body->account_id, $body->site_id, $body->connection_id, $body->acting_user, $body->tool, $body->args, $body->intent_hash ) ) {
@@ -100,12 +108,13 @@ final class Verifier {
 
 		// Recovery lookups stay available after revocation or pause; they never execute (review finding 5).
 		$lookup = is_object( $body ) && isset( $body->tool ) && 'get_operation' === $body->tool;
+        $registration = $lookup ? [] : Identity::registration();
         if (!$lookup && (!is_string($body->registration_instance ?? null)
-            || $body->registration_instance !== (Identity::registration()['instance_id'] ?? null))) {
+            || $body->registration_instance !== ($registration['instance_id'] ?? null))) {
             return array( 'authenticated' => true ) + self::fail(403, 'site_not_authorized', 'This request belongs to a previous installation.');
         }
 
-		if ( ( 'revoked' === $grant['state'] || !Identity::active() || ($grant['instance_id'] ?? '') !== (Identity::registration()['instance_id'] ?? '')) && ! $lookup ) {
+		if ( ! $lookup && ( 'revoked' === $grant['state'] || !Identity::active() || ($grant['instance_id'] ?? '') !== ($registration['instance_id'] ?? '')) ) {
 			return array( 'authenticated' => true ) + self::fail( 403, 'site_not_authorized', "This site isn't connected to this assistant. Approve it in wp-admin › Manage website." );
 		}
 		if ( 'paused' === $grant['state'] && ! $lookup ) {
@@ -127,6 +136,12 @@ final class Verifier {
 		return array(
 			'ok'    => true,
 			'grant' => $grant,
+            'timings' => [
+                'schema_ms' => self::milliseconds($schema - $started),
+                'authentication_ms' => self::milliseconds($authenticated_at - $schema),
+                'nonce_ms' => self::milliseconds($claimed - $authenticated_at),
+                'identity_ms' => self::milliseconds(microtime(true) - $claimed),
+            ],
 			'body'  => $body,
 		);
 	}

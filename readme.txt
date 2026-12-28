@@ -4,7 +4,7 @@ Tags: mcp, chatgpt, claude, chatbot, ai
 Requires at least: 6.0
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 2.5.51
+Stable tag: 2.5.52
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,10 +136,15 @@ The free edition's original JavaScript and CSS, build tools and instructions are
 
 == Upgrade Notice ==
 
-= 2.5.51 =
-Connected assistants can filter posts more precisely and update a draft title while publishing.
+= 2.5.52 =
+Connected assistants make fewer database requests when managing your website.
 
 == Changelog ==
+
+= 2.5.52 =
+* Connected assistants can manage WooCommerce products, stock, categories, coupons and private order notes with more WordPress commands.
+* Improved guidance for term names, permalink refreshes and protected database tables.
+* Reduced database checks and routine cleanup during assistant requests. Added timing details to help diagnose slow connections.
 
 = 2.5.51 =
 * Connected assistants can copy posts to drafts, filter by public custom fields and preview text replacements by table.
@@ -149,7 +154,3 @@ Connected assistants can filter posts more precisely and update a draft title wh
 * Added site database size estimates, scoped text searches and more image import options for assistants.
 * Added WP-CLI options for menu links, post dates, parent pages, display order, comments, public custom fields and user website URLs.
 * Reduced startup work for common assistant requests and database checks for website management.
-
-= 2.5.49 =
-* Filter posts by author, year or month, sort results and skip posts with WP-CLI. Added field selection, more SQL functions and clearer errors.
-* Manage supported custom posts and clear LiteSpeed Cache for one URL or the whole site.

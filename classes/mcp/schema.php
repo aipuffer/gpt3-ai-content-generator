@@ -78,29 +78,35 @@ final class Schema
             'grants' => ['grant_id', 'instance_id', 'wp_user_id', 'wp_user_login', 'access_level', 'profile', 'scopes', 'state', 'connection_id', 'client_name', 'client_hint', 'secret_enc', 'created_at', 'last_used_at'],
             'nonces' => ['nonce', 'expires_at'],
         ];
-        // One live lookup per metadata source. Never cache readiness across requests or blogs.
-        $tables = array_map([self::class, 'table'], array_keys($required));
+        // One live round trip. A cached success could outlive a dropped primary key or an engine change.
+        [$operations, $grants, $nonces] = array_map([self::class, 'table'], array_keys($required));
         // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Verify transactional storage immediately before use.
-        $engines = $wpdb->get_results($wpdb->prepare(
-            'SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (%s,%s,%s)',
-            $tables[0], $tables[1], $tables[2]
-        ), ARRAY_A);
-        $fields = $wpdb->get_results($wpdb->prepare(
-            'SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (%s,%s,%s)',
-            $tables[0], $tables[1], $tables[2]
-        ), ARRAY_A);
-        $keys = $wpdb->get_results($wpdb->prepare(
-            "SELECT TABLE_NAME, COLUMN_NAME, NON_UNIQUE, SUB_PART FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (%s,%s,%s) AND INDEX_NAME = 'PRIMARY'",
-            $tables[0], $tables[1], $tables[2]
+        $rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT TABLE_NAME, ENGINE, NULL AS COLUMN_NAME, NULL AS NON_UNIQUE, NULL AS SUB_PART
+             FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (%s,%s,%s)
+             UNION ALL
+             SELECT TABLE_NAME, NULL, COLUMN_NAME, NULL, NULL
+             FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (%s,%s,%s)
+             UNION ALL
+             SELECT TABLE_NAME, NULL, COLUMN_NAME, NON_UNIQUE, SUB_PART
+             FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (%s,%s,%s) AND INDEX_NAME = 'PRIMARY'",
+            $operations, $grants, $nonces,
+            $operations, $grants, $nonces,
+            $operations, $grants, $nonces
         ), ARRAY_A);
         // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        if (!$engines || !$fields || !$keys) { return false; }
-        $engine = array_column($engines, 'ENGINE', 'TABLE_NAME');
-        $found = $primary = [];
-        foreach ($fields as $row) { $found[$row['TABLE_NAME']][] = $row['COLUMN_NAME']; }
-        foreach ($keys as $row) {
-            if ((int) $row['NON_UNIQUE'] !== 0 || $row['SUB_PART'] !== null) { return false; }
-            $primary[$row['TABLE_NAME']][] = $row['COLUMN_NAME'];
+        if (!$rows) { return false; }
+        $engine = $found = $primary = [];
+        foreach ($rows as $row) {
+            $name = $row['TABLE_NAME'];
+            if ($row['ENGINE'] !== null) {
+                $engine[$name] = $row['ENGINE'];
+            } elseif ($row['NON_UNIQUE'] === null) {
+                $found[$name][] = $row['COLUMN_NAME'];
+            } else {
+                if ((int) $row['NON_UNIQUE'] !== 0 || $row['SUB_PART'] !== null) { return false; }
+                $primary[$name][] = $row['COLUMN_NAME'];
+            }
         }
         foreach ($required as $name => $columns) {
             $table = self::table($name);

@@ -74,7 +74,7 @@ final class Executor
                 $operation_id = $body->operation_id;
                 $grant = $verified['grant'];
                 wp_set_current_user($body->acting_user);
-                $out = self::execute($body, $grant, $verification_ms);
+                $out = self::execute($body, $grant, $verification_ms, $verified['timings']);
                 $status = 200;
             }
         } catch (\Throwable $error) {
@@ -101,7 +101,7 @@ final class Executor
         return ['body' => $out, 'status' => $status, 'signature' => $signature];
     }
 
-    private static function execute(object $body, array $grant, int $verification_ms = 0): array
+    private static function execute(object $body, array $grant, int $verification_ms = 0, array $verification_details = []): array
     {
         $began = microtime(true);
         $bootstrap_ms = self::elapsed(is_numeric($_SERVER['REQUEST_TIME_FLOAT'] ?? null) ? (float) $_SERVER['REQUEST_TIME_FLOAT'] : $began);
@@ -161,7 +161,7 @@ final class Executor
         }
         $timing = ['phase' => 'lock', 'bootstrap_ms' => $bootstrap_ms,
             'plugin_load_ms' => defined('WPAICG_LOAD_MS') ? WPAICG_LOAD_MS : 0, 'verification_ms' => $verification_ms,
-            'preflight_ms' => self::elapsed($began)];
+            'preflight_ms' => self::elapsed($began)] + $verification_details;
         $lock_started = microtime(true);
         $locked = Journal::lock(5);
         $timing += ['lock_wait_ms' => self::elapsed($lock_started), 'lock_result' => Journal::$lock_result];

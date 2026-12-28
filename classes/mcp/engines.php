@@ -638,7 +638,7 @@ final class Engines
             }
             // The first-party CLI read callback returns fixed failure diagnostics through WP_Error.
             if ($name === 'ai-puffer/wp-cli-read' && $phase === 'callback'
-                && in_array($result->get_error_code(), ['unsupported_command', 'invalid_replacement', 'replacement_count_changed',
+                && in_array($result->get_error_code(), ['unsupported_command', 'table_not_exposed', 'invalid_replacement', 'replacement_count_changed',
                     'database_query_failed', 'database_unavailable', 'setting_path_not_found'], true)) {
                 $data = $result->get_error_data();
                 if (is_array($data) && is_array($data['operation_diagnostics'] ?? null)) { $response['operation_diagnostics'] = $data['operation_diagnostics']; }
@@ -865,6 +865,48 @@ final class Engines
         return null;
     }
 
+    /** WooCommerce can silently strip punctuation from prices and discard missing term IDs. */
+    private static function store_input(string $route, array $fields): ?array
+    {
+        $coupon = preg_match('~^/wc/v3/coupons(?:/[0-9]+)?/?$~iD', $route);
+        if (!$coupon && !preg_match('~^/wc/v3/products(?:/[0-9]+/variations)?(?:/[0-9]+)?/?$~iD', $route)) { return null; }
+        $prices = $coupon ? ['amount', 'minimum_amount', 'maximum_amount'] : ['regular_price', 'sale_price'];
+        foreach ($prices as $key) {
+            if (!array_key_exists($key, $fields) || $fields[$key] === '') { continue; }
+            if (!is_scalar($fields[$key]) || is_bool($fields[$key]) || !preg_match('/^[0-9]+(?:\.[0-9]+)?$/D', (string) $fields[$key])) {
+                return Operations::error('invalid_input', 'Use a non-negative amount such as 9.99 without currency symbols or thousands separators. Confirm ambiguous amounts before retrying.');
+            }
+        }
+        if ($coupon || !current_user_can('edit_products')) { return null; }
+        foreach (['categories' => 'product_cat', 'tags' => 'product_tag', 'brands' => 'product_brand'] as $field => $taxonomy) {
+            if (!array_key_exists($field, $fields)) { continue; }
+            if (!is_array($fields[$field]) || !taxonomy_exists($taxonomy)) { return Operations::error('invalid_input', 'Check the installed product taxonomies and use a list of term IDs.'); }
+            $ids = [];
+            foreach ($fields[$field] as $item) {
+                $id = $item['id'] ?? null;
+                if ((!is_int($id) && !is_string($id)) || !preg_match('/^[1-9][0-9]{0,9}$/D', (string) $id)) {
+                    return Operations::error('invalid_input', 'Supply each product category, tag or brand as an object with a positive id.');
+                }
+                $ids[(int) $id] = true;
+            }
+            if (!$ids) { continue; }
+            $found = get_terms(['taxonomy' => $taxonomy, 'include' => array_keys($ids), 'hide_empty' => false, 'fields' => 'ids']);
+            if (is_wp_error($found) || array_diff(array_keys($ids), $found)) {
+                return Operations::error('invalid_input', 'A product category, tag or brand ID is unavailable. Check the intended taxonomy and site before retrying.');
+            }
+        }
+        if (is_array($fields['attributes'] ?? null) && function_exists('wc_get_attribute_taxonomy_ids')) {
+            $attributes = wc_get_attribute_taxonomy_ids();
+            foreach ($fields['attributes'] as $attribute) {
+                $id = $attribute['id'] ?? 0;
+                if ($id && ((!is_int($id) && !is_string($id)) || !preg_match('/^[1-9][0-9]{0,9}$/D', (string) $id) || !in_array((int) $id, $attributes, true))) {
+                    return Operations::error('invalid_input', 'Check the global attribute ID on this site or use a named local attribute.');
+                }
+            }
+        }
+        return null;
+    }
+
     /** Checks a REST change before it runs or waits; returns the request, or the refusal. */
     private static function check_rest(object $args)
     {
@@ -880,6 +922,10 @@ final class Engines
             if (!$products && !Guard::template_subject($method, $route, $query, $body ?? [])) {
                 return Operations::error('blocked_route');
             }
+        }
+        if (defined('WC_VERSION') && $method !== 'DELETE' && stripos($route, '/wc/v3/') === 0) {
+            $error = self::store_input($route, ($body ?? []) + $query);
+            if ($error) { return $error; }
         }
         $unsafe = self::unsafe_content($query, 'query') ?? self::unsafe_content($body, 'body');
         if ($unsafe) {

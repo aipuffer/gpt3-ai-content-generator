@@ -22,12 +22,23 @@ final class Journal
         return is_array($row) ? $row : null;
     }
 
+    public static function cleanup(): void
+    {
+        global $wpdb;
+        $table = Schema::table('nonces');
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Schema::table allowlists the nonce table. WordPress 6.0 lacks identifier placeholders.
+        $wpdb->query($wpdb->prepare("DELETE FROM $table WHERE expires_at < %d LIMIT 100", time()));
+        self::prune();
+    }
+
     public static function nonce(string $nonce, int $lifetime = 600): bool
     {
         global $wpdb;
         $table = Schema::table('nonces');
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Uncached atomic journal/nonce state; table names are allowlisted by Schema and every external value is prepared.
-        $wpdb->query($wpdb->prepare("DELETE FROM $table WHERE expires_at < %d LIMIT 100", time()));
+        // Unique insertion always enforces replay protection. Expired rows can wait for maintenance.
+        if (wp_rand(1, 32) === 1) {
+            self::cleanup();
+        }
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Uncached atomic journal/nonce state; table names are allowlisted by Schema and every external value is prepared.
         return $wpdb->query($wpdb->prepare("INSERT IGNORE INTO $table (nonce, expires_at) VALUES (%s, %d)", $nonce, time() + $lifetime)) === 1;
     }
@@ -115,7 +126,7 @@ final class Journal
             VALUES (%s, %s, %s, %s, %s, %d, %s, %s, %s, %s, 'received', %d, %d)",
             $body->operation_id, $body->account_id, $body->site_id, Identity::registration()['instance_id'],
             $body->connection_id, $body->acting_user, $grant['grant_id'], $body->tool, $body->intent_hash,
-            wp_json_encode($stored_args), time(), time())) === 1 && self::prune();
+            wp_json_encode($stored_args), time(), time())) === 1;
         // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
     }
 
