@@ -1279,7 +1279,9 @@ final class Cli
                     return $ok(['id' => $post_id, 'key' => $meta, 'remaining' => get_post_meta($post_id, $meta, false)]);
                 }
                 $effect(static function () use ($post_id, $meta, $value) { return update_post_meta($post_id, $meta, wp_slash($value)); });
-                return get_post_meta($post_id, $meta, true) === $value ? $ok(['id' => $post_id, 'key' => $meta, 'value' => $value]) : $ok(false);
+                return get_post_meta($post_id, $meta, true) === $value
+                    ? $ok(['id' => $post_id, 'key' => $meta, 'value' => $value])
+                    : Journal::uncertain('save_value_mismatch');
             }
             $taxonomy = get_taxonomy($p[1]);
             if (!$taxonomy || !is_object_in_taxonomy($post->post_type, $p[1]) || !current_user_can($taxonomy->cap->assign_terms)) { return Operations::error('permission_denied'); }

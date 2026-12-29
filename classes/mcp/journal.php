@@ -266,6 +266,10 @@ final class Journal
     public static function uncertain(string $code): array
     {
         $messages = [
+            'save_api_unconfirmed' => 'WordPress did not return a valid post ID after saving.',
+            'save_read_unavailable' => 'WordPress could not read the post back after saving.',
+            'save_value_mismatch' => 'The value read back differed from the expected value.',
+            'save_commit_unconfirmed' => 'The database did not confirm the commit.',
             'operation_result_not_saved' => 'WordPress completed the handler but could not confirm saving its result.',
             'operation_storage_unavailable' => 'WordPress could not confirm the operation record before execution.',
             'operation_in_progress' => 'The original operation record is still unfinished. It may be running or may have been interrupted.',

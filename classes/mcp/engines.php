@@ -638,7 +638,7 @@ final class Engines
             }
             // The first-party CLI read callback returns fixed failure diagnostics through WP_Error.
             if ($name === 'ai-puffer/wp-cli-read' && $phase === 'callback'
-                && in_array($result->get_error_code(), ['unsupported_command', 'table_not_exposed', 'invalid_replacement', 'replacement_count_changed',
+                && in_array($result->get_error_code(), ['unsupported_command', 'unsupported_post_type', 'table_not_exposed', 'invalid_replacement', 'replacement_count_changed',
                     'database_query_failed', 'database_unavailable', 'setting_path_not_found'], true)) {
                 $data = $result->get_error_data();
                 if (is_array($data) && is_array($data['operation_diagnostics'] ?? null)) { $response['operation_diagnostics'] = $data['operation_diagnostics']; }

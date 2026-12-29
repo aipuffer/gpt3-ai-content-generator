@@ -417,13 +417,14 @@ final class Operations
         $post = $fields + ['post_type' => $type, 'post_status' => 'draft', 'post_author' => get_current_user_id()];
         self::$mutation_started = true;
         $id = wp_insert_post(wp_slash($post), true);
-        if (is_wp_error($id) || !$id) { return ['state' => 'unknown', 'actions_used' => 0]; }
+        if (is_wp_error($id) || !$id) { return Journal::uncertain('save_api_unconfirmed'); }
         $saved = get_post($id);
-        return $saved instanceof \WP_Post && $saved->post_status === 'draft' && $saved->post_type === $type && self::saved_options($saved, $fields)
+        if (!($saved instanceof \WP_Post)) { return Journal::uncertain('save_read_unavailable'); }
+        return $saved->post_status === 'draft' && $saved->post_type === $type && self::saved_options($saved, $fields)
             && (!isset($args->featured_media) || (int) get_post_thumbnail_id($id) === $args->featured_media)
             ? self::ok(self::item($saved) + ['has_blocks' => has_blocks($saved),
                 'saved_content_verified' => $unaltered && $saved->post_content === $fields['post_content']])
-            : ['state' => 'unknown', 'actions_used' => 0];
+            : Journal::uncertain('save_value_mismatch');
     }
 
     public static function update_preview(object $args, bool $cli = false): array
@@ -473,14 +474,15 @@ final class Operations
             $fields = $preview['preview']['changes'];
             self::$mutation_started = true;
             $id = wp_update_post(wp_slash($fields + ['ID' => $args->id]), true);
-            if (is_wp_error($id) || !$id) { return ['state' => 'unknown', 'actions_used' => 0]; }
+            if (is_wp_error($id) || !$id) { return Journal::uncertain('save_api_unconfirmed'); }
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Confirm the saved row before committing.
             $saved = $wpdb->get_row($wpdb->prepare("SELECT * FROM {$wpdb->posts} WHERE ID = %d", $args->id));
-            if (!$saved || !self::saved_options($saved, $fields) || $saved->post_status !== $row->post_status || $saved->post_type !== $row->post_type
-                || (int) $saved->post_author !== (int) $row->post_author || $saved->post_date_gmt !== ($fields['post_date_gmt'] ?? $row->post_date_gmt)) { return ['state' => 'unknown', 'actions_used' => 0]; }
-            if (isset($args->featured_media) && (int) get_post_thumbnail_id($args->id) !== $args->featured_media) { return ['state' => 'unknown', 'actions_used' => 0]; }
+            if (!$saved) { return Journal::uncertain('save_read_unavailable'); }
+            if (!self::saved_options($saved, $fields) || $saved->post_status !== $row->post_status || $saved->post_type !== $row->post_type
+                || (int) $saved->post_author !== (int) $row->post_author || $saved->post_date_gmt !== ($fields['post_date_gmt'] ?? $row->post_date_gmt)) { return Journal::uncertain('save_value_mismatch'); }
+            if (isset($args->featured_media) && (int) get_post_thumbnail_id($args->id) !== $args->featured_media) { return Journal::uncertain('save_value_mismatch'); }
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- End the short post update transaction; the operation journal still governs at-most-once delivery.
-            if ($wpdb->query('COMMIT') === false) { return ['state' => 'unknown', 'actions_used' => 0]; }
+            if ($wpdb->query('COMMIT') === false) { return Journal::uncertain('save_commit_unconfirmed'); }
             clean_post_cache($id); clean_object_term_cache($id, $saved->post_type);
             return self::ok(self::item(new \WP_Post($saved)));
         } finally {
@@ -580,16 +582,17 @@ final class Operations
             // Drafts may have no slug, or share one with another draft. The
             // normal save path generates a unique permalink when publishing.
             $published = wp_update_post(wp_slash($fields + ['ID' => $post->ID]), true);
-            if (is_wp_error($published) || !$published) { return ['state' => 'unknown', 'actions_used' => 0]; }
+            if (is_wp_error($published) || !$published) { return Journal::uncertain('save_api_unconfirmed'); }
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Transaction and post-row locking require actual database state; WordPress owns the table and post IDs are prepared.
             $saved = $wpdb->get_row($wpdb->prepare("SELECT * FROM {$wpdb->posts} WHERE ID = %d", $post->ID));
-            if (!$saved || $saved->post_status !== $fields['post_status']
-                || (isset($fields['post_date_gmt']) && $saved->post_date_gmt !== $fields['post_date_gmt'])) { return ['state' => 'unknown', 'actions_used' => 0]; }
+            if (!$saved) { return Journal::uncertain('save_read_unavailable'); }
+            if ($saved->post_status !== $fields['post_status']
+                || (isset($fields['post_date_gmt']) && $saved->post_date_gmt !== $fields['post_date_gmt'])) { return Journal::uncertain('save_value_mismatch'); }
             foreach (['post_title', 'post_content', 'post_excerpt', 'post_type', 'post_author'] as $field) {
-                if ((string) $saved->$field !== (string) ($fields[$field] ?? $post->$field)) { return ['state' => 'unknown', 'actions_used' => 0]; }
+                if ((string) $saved->$field !== (string) ($fields[$field] ?? $post->$field)) { return Journal::uncertain('save_value_mismatch'); }
             }
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- Transaction and post-row locking require actual database state; WordPress owns the table and post IDs are prepared.
-            if ($wpdb->query('COMMIT') === false) { return ['state' => 'unknown', 'actions_used' => 0]; }
+            if ($wpdb->query('COMMIT') === false) { return Journal::uncertain('save_commit_unconfirmed'); }
             return self::ok(self::item(new \WP_Post($saved)));
         } finally {
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- Transaction and post-row locking require actual database state; WordPress owns the table and post IDs are prepared.
