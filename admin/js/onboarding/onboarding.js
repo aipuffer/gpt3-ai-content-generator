@@ -768,6 +768,7 @@ if (root) {
         if (linkWatch.request?.manual) return __('Checking connection…', 'gpt3-ai-content-generator');
         if (linkWatch.error) return linkWatch.error;
         if (state.popupBlocked) return linkWatch.checked ? __('Still waiting for approval.', 'gpt3-ai-content-generator') : '';
+        if (client === 'antigravity' && linkWatch.checked) return __('Still waiting. Submit the code in Antigravity under Accounts, then check again.', 'gpt3-ai-content-generator');
         if (paused) return linkWatch.checked
             ? __('Still waiting. Choose Allow, then check again.', 'gpt3-ai-content-generator')
             : __('Automatic checks paused. Check again after approval.', 'gpt3-ai-content-generator');
@@ -1091,7 +1092,9 @@ if (root) {
                 connect.textContent = __('Review email setup', 'gpt3-ai-content-generator');
             } else if (pending) {
                 title = __('Waiting for approval', 'gpt3-ai-content-generator');
-                detail = sprintf(__('Approve access in %s, then check the connection.', 'gpt3-ai-content-generator'), assistantNames[pending.client_hint] || __('your app', 'gpt3-ai-content-generator'));
+                detail = pending.client_hint === 'antigravity'
+                    ? __('After approval, paste the code under Accounts in Antigravity and select Submit.', 'gpt3-ai-content-generator')
+                    : sprintf(__('Approve access in %s, then check the connection.', 'gpt3-ai-content-generator'), assistantNames[pending.client_hint] || __('your app', 'gpt3-ai-content-generator'));
                 connect.textContent = __('Check approval', 'gpt3-ai-content-generator');
             } else if (expired) {
                 title = __('Your setup link expired', 'gpt3-ai-content-generator');

@@ -6,7 +6,7 @@ import { bindCloudConnection } from './cloud-connection.js';
  * model) when opened from Settings › AI. The account and the credit balance live on Home.
  *
  * Openers name the job with data-aipkit-cloud-open ("website", anything else is the provider sheet), and website
- * openers may name a first step with data-aipkit-website-start (chatgpt, claude or resume); Settings'
+ * openers may name a first step with data-aipkit-website-start (a directory app or resume); Settings'
  * provider sheets open and close the panel itself. Its Cloud section and Website pane are replaced by their own
  * scripts, so the header and footer follow whatever those parts say (their data-cloud-* attributes) instead of being
  * re-rendered here. Other entry points mount the same panel over their current workspace.
@@ -19,7 +19,7 @@ const setHidden = (element, hidden) => {
 let panelRequest = null;
 let lastOpener = null;
 // A website opener can also name a first step (data-aipkit-website-start): Set up for a named assistant, or Resume.
-const STEPS = ['chatgpt', 'claude', 'resume'];
+const STEPS = ['chatgpt', 'claude', 'antigravity', 'resume'];
 let pendingStep = null;
 
 /**

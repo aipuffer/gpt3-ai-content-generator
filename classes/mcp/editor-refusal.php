@@ -13,6 +13,7 @@ final class EditorRefusal extends \InvalidArgumentException
         'version_changed', 'widget_missing', 'dynamic_field', 'permission', 'document_input',
         'document_exception', 'save_exception', 'save_unconfirmed', 'saved_content_changed',
         'copy_mismatch', 'recipe_unconfirmed', 'invalid_value', 'edit_match', 'edit_target',
+        'protected_widget', 'shortcode_selection', 'ad_placement',
     ];
 
     public $reason;

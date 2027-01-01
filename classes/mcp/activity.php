@@ -150,6 +150,12 @@ final class Activity
                 $message = __('The save is unconfirmed. Check the original operation and inspect the document before making another change.', 'gpt3-ai-content-generator');
             } elseif (in_array($diagnostic['editor_reason'] ?? '', ['editor_open', 'newer_autosave', 'version_changed', 'document_busy'], true)) {
                 $message = __('Finish any open edits and check for newer saves. Ask the assistant to read the latest document before editing.', 'gpt3-ai-content-generator');
+            } elseif (($diagnostic['editor_reason'] ?? '') === 'protected_widget') {
+                $message = __('Keep embedded content intact. Ask the assistant to replace only the surrounding text.', 'gpt3-ai-content-generator');
+            } elseif (($diagnostic['editor_reason'] ?? '') === 'shortcode_selection') {
+                $message = __('Choose an available table of contents or a published WP Table Builder table.', 'gpt3-ai-content-generator');
+            } elseif (($diagnostic['editor_reason'] ?? '') === 'ad_placement') {
+                $message = __('Use Elementor to separate the ad if it is incomplete or between paragraphs.', 'gpt3-ai-content-generator');
             } elseif (($diagnostic['editor_reason'] ?? '') === 'generateblocks_unavailable') {
                 $message = __('GenerateBlocks is unavailable. Use supported WordPress blocks for a new layout.', 'gpt3-ai-content-generator');
             } else {

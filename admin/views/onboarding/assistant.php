@@ -25,6 +25,10 @@ $aipkit_help = static function (string $href): void {
                     /* translators: %s: Connect button. */
                     $say(__('In Claude, select %s and continue to sign in.', 'gpt3-ai-content-generator'), __('Connect', 'gpt3-ai-content-generator'));
                 ?></p>
+                <p data-client-guide="antigravity" inert><?php
+                    /* translators: %s: Add button. */
+                    $say(__('In Antigravity on your computer, choose %s for AI Puffer and sign in.', 'gpt3-ai-content-generator'), __('Add', 'gpt3-ai-content-generator'));
+                ?></p>
             </div>
         </li>
         <li><p><?php
@@ -39,6 +43,11 @@ $aipkit_help = static function (string $href): void {
                         $aipkit_help('https://aipower.org/docs/start/connect-' . $aipkit_client . '/');
                     ?></p>
                 <?php endforeach; ?>
+                <p data-client-guide="antigravity" inert><?php
+                    /* translators: 1: Accounts section, 2: Submit button. */
+                    $say(__('Copy the code, paste it under %1$s in Antigravity and select %2$s.', 'gpt3-ai-content-generator'), __('Accounts', 'gpt3-ai-content-generator'), __('Submit', 'gpt3-ai-content-generator'));
+                    $aipkit_help('https://aipower.org/docs/start/connect-antigravity/');
+                ?></p>
                 <div data-assistant-notice hidden>
                     <p class="aipkit-setup__flow-title" data-assistant-title role="status" hidden></p>
                     <p data-assistant-text aria-live="polite" hidden></p>

@@ -58,12 +58,12 @@ if ($aipkit_mcp_part !== 'pane' && $aipkit_mcp_manageable && Schema::ready()) {
         $aipkit_mcp_card_access = [
             'read_only' => __('can read posts', 'gpt3-ai-content-generator'),
             'standard' => __('asks before publishing', 'gpt3-ai-content-generator'),
-            'trusted' => __('publishes without asking', 'gpt3-ai-content-generator'),
+            'trusted' => __('publishes without WordPress approval', 'gpt3-ai-content-generator'),
             'content_editor' => __('can create drafts', 'gpt3-ai-content-generator'),
             'publisher' => __('asks before publishing', 'gpt3-ai-content-generator'),
         ];
         if (count($aipkit_mcp_card_live) === 1 && !empty($aipkit_mcp_card_live[0]['unattended'])) {
-            $aipkit_mcp_card_access['trusted'] = __('runs supported changes without asking', 'gpt3-ai-content-generator');
+            $aipkit_mcp_card_access['trusted'] = __('can make changes without WordPress approval', 'gpt3-ai-content-generator');
         }
         $aipkit_mcp_card_parts = [wp_sprintf_l('%l', $aipkit_mcp_card_names)];
         if (count($aipkit_mcp_card_live) === 1 && isset($aipkit_mcp_card_access[$aipkit_mcp_card_live[0]['access_level']])) {
@@ -99,7 +99,7 @@ $aipkit_mcp_pane_approvals = $aipkit_mcp_part !== 'card' ? \WPAICG\Mcp\Screens::
         <?php if (!$aipkit_mcp_manageable && !$aipkit_mcp_unavailable) : ?>
             <?php // Off: each button opens the website sheet and starts that assistant's Set up, as on the Dashboard. ?>
             <span class="aipkit_mcp_card_start">
-                <?php foreach (\WPAICG\Mcp\Registry::WEB_ASSISTANTS as $aipkit_mcp_start => $aipkit_mcp_start_name) : ?>
+                <?php foreach (\WPAICG\Mcp\Registry::DIRECTORY_CLIENTS as $aipkit_mcp_start => $aipkit_mcp_start_name) : ?>
                     <button type="button" class="aipkit_settings_provider_card_connect" data-aipkit-provider-settings-open="cloud" data-aipkit-cloud-open="website" data-aipkit-website-start="<?php echo esc_attr($aipkit_mcp_start); ?>" aria-haspopup="dialog" aria-controls="aipkit_cloud_panel"><?php
                         /* translators: %s: assistant name, such as "ChatGPT". */
                         echo esc_html(sprintf(__('Connect %s', 'gpt3-ai-content-generator'), $aipkit_mcp_start_name));
@@ -185,7 +185,7 @@ $aipkit_mcp_pane_approvals = $aipkit_mcp_part !== 'card' ? \WPAICG\Mcp\Screens::
         'enabled' => $aipkit_mcp_manageable, 'paused' => $aipkit_mcp_manageable && $aipkit_mcp_paused,
         'unavailable' => $aipkit_mcp_unavailable, 'verified' => $aipkit_mcp_cloud_ready,
         'address' => Settings::connection_issue(), 'defaultLevel' => Registry::DEFAULT_LEVEL,
-        'apps' => Registry::WEB_ASSISTANTS, 'levels' => array_combine(Registry::LEVELS, array_map([Registry::class, 'level_label'], Registry::LEVELS)),
+        'apps' => Registry::DIRECTORY_CLIENTS, 'levels' => array_combine(Registry::LEVELS, array_map([Registry::class, 'level_label'], Registry::LEVELS)),
         'actor' => get_current_user_id(), 'users' => $aipkit_mcp_users,
         'server' => Store::config()['mcp_url'] ?? 'https://mcp.aipuffer.org/mcp',
         'usage' => admin_url('admin.php?page=wpaicg&aipkit_module=stats&aipkit_stats_tab=website'),

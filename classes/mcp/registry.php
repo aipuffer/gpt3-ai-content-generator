@@ -24,7 +24,6 @@ final class Registry
     public const LEVELS = ['read_only', 'standard', 'trusted'];
     public const DEFAULT_LEVEL = 'trusted';
     public const DIRECTORY_CLIENTS = ['chatgpt' => 'ChatGPT', 'claude' => 'Claude', 'antigravity' => 'Antigravity'];
-    public const WEB_ASSISTANTS = ['chatgpt' => self::DIRECTORY_CLIENTS['chatgpt'], 'claude' => self::DIRECTORY_CLIENTS['claude']];
 
     private const LEVEL_SCOPES = [
         'read_only' => ['content:read'],
@@ -282,7 +281,7 @@ final class Registry
         $help = [
             'read_only' => __('Reads the site. Never changes anything.', 'gpt3-ai-content-generator'),
             'standard' => __('Reads the site and writes drafts. Asks you before publishing or any other change.', 'gpt3-ai-content-generator'),
-            'trusted' => __('Runs supported website changes without asking, including publishing, plugin changes and deletion. Only use with an assistant you trust.', 'gpt3-ai-content-generator'),
+            'trusted' => __('Can publish, change plugins and delete content without WordPress approval. Your assistant may still ask you to confirm.', 'gpt3-ai-content-generator'),
             'content_editor' => __('Reads the site and writes drafts. Can’t publish.', 'gpt3-ai-content-generator'),
             'publisher' => __('Reads the site and writes drafts. Asks you before publishing or any other change.', 'gpt3-ai-content-generator'),
         ];

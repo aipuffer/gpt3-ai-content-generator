@@ -9,10 +9,14 @@ if (!defined('ABSPATH')) {
 }
 
 require_once __DIR__ . '/editor-refusal.php';
+require_once __DIR__ . '/elementor-widgets.php';
 
 final class Elementor
 {
+    use ElementorWidgets;
+
     private const PREFIX = 'ai-puffer/elementor-';
+    private const WIDGET_ACTIONS = ['replace_text','add','move','duplicate','set_shortcode','move_ad'];
     private const MAX_BYTES = 200000;
     private const FIELDS = [
         'heading' => ['title', 'link', 'global_color'],
@@ -47,9 +51,10 @@ final class Elementor
         $version = ['type' => 'string', 'pattern' => '^[a-f0-9]{64}$'];
         $definitions = [
             'list-documents' => [true, 'Find Elementor pages or saved library templates. Reads only accessible local documents.', ['kind' => ['type' => 'string','enum' => ['page','template']], 'query' => $string, 'page' => ['type' => 'integer','minimum' => 1]], []],
-            'get-document' => [true, 'Read an Elementor page/template before editing. Returns version, stable widget IDs, editable fields and current values, plus saved page_settings for title visibility/background and the WordPress page_template. Preserves other widgets/layouts. Use this instead of raw protected metadata. A saved hide_title flag still depends on the theme honoring Elementor title visibility.', ['post_id' => $id], ['post_id']],
+            'get-document' => [true, 'Read an Elementor page/template before editing. Returns version, stable widget IDs, editable fields and current values, plus saved page_settings for title visibility/background and the WordPress page_template. Use ai-puffer/elementor-edit-widget for protected text or widget structure. Never resend embedded code. Use this instead of raw protected metadata. A saved hide_title flag still depends on the theme honoring Elementor title visibility.', ['post_id' => $id], ['post_id']],
             'create-document' => [false, 'Create a DRAFT Elementor page or saved library template. Optional source_id copies an accessible existing Elementor document. Otherwise widgets builds a simple container of core heading, text-editor, button or image widgets. Fields: title/editor/text, link URL, image attachment ID, caption, global_color ID. Never publishes.', ['title' => ['type' => 'string','minLength' => 1,'maxLength' => 200], 'kind' => ['type' => 'string','enum' => ['page','template']], 'source_id' => $id, 'widgets' => ['type' => 'array','maxItems' => 30,'items' => ['type' => 'object','properties' => ['widget' => ['type' => 'string','enum' => array_keys(self::FIELDS)],'fields' => ['type' => 'object']],'required' => ['widget','fields'],'additionalProperties' => false]]], ['title']],
-            'update-document' => [false, 'Edit an existing Elementor document using its fresh get-document version. One call changes up to 20 fields on ONE page for one action. changes: element_id, field, value. Supported Heading title/link, Text Editor editor HTML, Button text/link, Image image attachment ID/caption/link, global_color binding. Keeps layout, other fields and publication status. Returns undo evidence.', ['post_id' => $id,'version' => $version,'changes' => ['type' => 'array','minItems' => 1,'maxItems' => 20,'items' => ['type' => 'object','properties' => ['element_id' => $string,'field' => $string,'value' => ['type' => ['string','integer']]],'required' => ['element_id','field','value'],'additionalProperties' => false]]], ['post_id','version','changes']],
+            'edit-widget' => self::widget_definition($id, $version),
+            'update-document' => [false, 'Edit an existing Elementor document using its fresh get-document version. One call changes up to 20 fields on ONE page for one action. changes: element_id, field, value. Supported Heading title/link, Text Editor editor HTML, Button text/link, Image image attachment ID/caption/link, global_color binding. Keeps layout, other fields and publication status. Returns undo evidence. Never overwrite protected content. Use ai-puffer/elementor-edit-widget replace_text for mixed text and embeds.', ['post_id' => $id,'version' => $version,'changes' => ['type' => 'array','minItems' => 1,'maxItems' => 20,'items' => ['type' => 'object','properties' => ['element_id' => $string,'field' => $string,'value' => ['type' => ['string','integer']]],'required' => ['element_id','field','value'],'additionalProperties' => false]]], ['post_id','version','changes']],
             'undo-document' => [false, 'Undo a successful Elementor update from its operation_id. Supply its returned version. Restores only that operation’s fields; refuses if the document changed later. Same user permissions and approval policy apply.', ['operation_id' => ['type' => 'string','pattern' => '^[a-f0-9-]{36}$'],'version' => $version], ['operation_id','version']],
             'get-global-styles' => [true, 'Read Elementor active-kit global colors and typography IDs, values and version. These styles may affect multiple pages; not theme files or executable code.', [], []],
             'update-global-style' => [false, 'Change ONE existing active-kit global color or typography value. Use fresh get-global-styles version, style_id, field (color/font_family/font_weight), and value. Color uses #RGB/#RRGGBB/#RRGGBBAA. Affects every widget referencing this style. One kit-document save, one action. Does not change templates, code or other kit settings.', ['version' => $version,'style_id' => $string,'field' => ['type' => 'string','enum' => ['color','font_family','font_weight']],'value' => ['type' => 'string','maxLength' => 100]], ['version','style_id','field','value']],
@@ -83,7 +88,7 @@ final class Elementor
 
     public static function handles(string $name): bool
     {
-        return self::available() && in_array($name, [self::PREFIX . 'create-document',self::PREFIX . 'update-document',self::PREFIX . 'undo-document',self::PREFIX . 'update-global-style'], true);
+        return self::available() && in_array($name, [self::PREFIX . 'create-document',self::PREFIX . 'edit-widget',self::PREFIX . 'update-document',self::PREFIX . 'undo-document',self::PREFIX . 'update-global-style'], true);
     }
 
     /** Ask the registered vendor implementation before a callback can start or wait for approval. */
@@ -229,6 +234,28 @@ final class Elementor
         return (string) wp_json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     }
 
+    /** Elementor reorders element keys and fills in isInner on imported containers.
+     * Keep sibling order, widget settings, IDs and scalar types exact. */
+    private static function same_elements(array $expected, $actual): bool
+    {
+        if (!is_array($actual) || array_keys($expected) !== array_keys($actual)) { return false; }
+        foreach ($expected as $index => $element) {
+            $other = $actual[$index];
+            if (!is_array($element) || !is_array($other)) { return false; }
+            if (($element['elType'] ?? '') === 'container' && !array_key_exists('isInner', $element) && ($other['isInner'] ?? null) === false) {
+                unset($other['isInner']);
+            }
+            if (isset($element['elements']) && is_array($element['elements'])) {
+                if (!self::same_elements($element['elements'], $other['elements'] ?? null)) { return false; }
+                unset($element['elements'], $other['elements']);
+            }
+            ksort($element);
+            ksort($other);
+            if ($element !== $other) { return false; }
+        }
+        return true;
+    }
+
     /** Raw stored state, not a cached/autosaved editor view. */
     private static function state(int $id, bool $kit = false): array
     {
@@ -257,8 +284,9 @@ final class Elementor
         if (!is_array($data) || strlen(self::encode([$data,$settings])) > self::MAX_BYTES) {
             self::deny('This Elementor document is malformed or exceeds the supported size.');
         }
-        $version = hash('sha256', self::encode([$id,ELEMENTOR_VERSION,$post->post_status,$post->post_title,$post->post_modified_gmt,$data,$settings,get_post_meta($id, '_wp_page_template', true)]));
-        return ['id' => $id,'post' => $post,'document' => $document,'elements' => $data,'settings' => $settings,'version' => $version];
+        $context = [$post->post_status,$post->post_title,$post->post_name,get_post_meta($id, '_wp_page_template', true),get_post_thumbnail_id($id)];
+        $version = hash('sha256', self::encode([$id,ELEMENTOR_VERSION,$context,$post->post_modified_gmt,$data,$settings]));
+        return ['id' => $id,'post' => $post,'document' => $document,'elements' => $data,'settings' => $settings,'version' => $version,'context' => $context];
     }
 
     private static function kit(): array
@@ -270,17 +298,18 @@ final class Elementor
     }
 
     /** Bounded tree walk; duplicate IDs must never select a different matching widget. */
-    private static function nodes(array &$elements, callable $visit, array &$seen = [], int $depth = 0): void
+    private static function nodes(array &$elements, ?callable $visit = null, array &$seen = [], int $depth = 0): void
     {
+        if ($elements !== array_values($elements)) { self::deny('Invalid Elementor sibling list.'); }
         if ($depth > 30) {
             self::deny('This Elementor tree is too deep.');
         }
         foreach ($elements as &$node) {
-            if (!is_array($node) || !is_string($node['id'] ?? null) || isset($seen[$node['id']]) || count($seen) >= 1000) {
+            if (!is_array($node) || !is_string($node['id'] ?? null) || $node['id'] === '' || !is_string($node['elType'] ?? null) || isset($seen[$node['id']]) || count($seen) >= 1000) {
                 self::deny('This Elementor tree has invalid, duplicate or too many element IDs.');
             }
             $seen[$node['id']] = true;
-            $visit($node);
+            if ($visit) { $visit($node); }
             if (isset($node['elements'])) {
                 if (!is_array($node['elements'])) {
                     self::deny('Invalid child elements.');
@@ -328,7 +357,17 @@ final class Elementor
                 foreach ($fields as $field) {
                     $values[$field] = self::field_value($settings, $type, $field);
                 }
-                $widgets[] = ['element_id' => $node['id'],'type' => $type,'editable_fields' => $fields,'values' => $values,'children' => array_column($node['elements'] ?? [], 'id')];
+                $protected = $type === 'text-editor' && self::protected_text($settings['editor'] ?? '');
+                if ($protected) {
+                    $fields = array_values(array_diff($fields, ['editor']));
+                    // The text is for locating a phrase, never for re-submitting the field.
+                    $text = preg_replace('~</(?:p|div|li|h[1-6])>|<br\s*/?>~i', "\n", $values['editor']);
+                    $values['editor'] = preg_replace('/\[([a-z0-9_-]+)\s[^\]]*\]/i', '[$1]', wp_strip_all_tags($text));
+                }
+                if ($type === 'shortcode' && preg_match('/^\s*\[(toc|wptb id="\d+")\]\s*$/D', $settings['shortcode'] ?? '', $match)) {
+                    $values['shortcode'] = $match[1];
+                }
+                $widgets[] = ($protected ? ['protected_content' => true] : []) + ['element_id' => $node['id'],'type' => $type,'editable_fields' => $fields,'values' => $values,'children' => array_column($node['elements'] ?? [], 'id')];
             });
             return ['post_id' => $state['id'],'title' => $state['post']->post_title,'status' => $state['post']->post_status,'version' => $state['version'],
                 'page_settings' => (object) array_intersect_key($state['settings'], array_flip(['hide_title','background_background','background_color'])),
@@ -359,6 +398,9 @@ final class Elementor
     {
         if (!in_array($field, self::FIELDS[$type] ?? [], true)) {
             self::deny('This widget field is not supported.', 'unsupported_field');
+        }
+        if ($type === 'text-editor' && $field === 'editor' && self::protected_text($settings['editor'] ?? '')) {
+            self::deny('Keep embedded content intact. Use ai-puffer/elementor-edit-widget with replace_text and one unique text fragment.', 'protected_widget');
         }
         $keys = [$field];
         if ($field === 'caption') {
@@ -450,15 +492,28 @@ final class Elementor
                     foreach ($item['fields'] as $field => $value) {
                         self::apply_field($settings, $item['widget'], (string)$field, $value);
                     }
-                    $children[] = ['id' => substr(bin2hex(random_bytes(8)), 0, 7),'elType' => 'widget','widgetType' => $item['widget'],'settings' => $settings,'elements' => []];
+                    $children[] = ['id' => self::new_id(),'elType' => 'widget','widgetType' => $item['widget'],'settings' => $settings,'elements' => []];
                 }
                 if ($children) {
-                    $elements = [['id' => substr(bin2hex(random_bytes(8)), 0, 7),'elType' => 'container','settings' => ['flex_direction' => 'column'],'elements' => $children]];
+                    $elements = [['id' => self::new_id(),'elType' => 'container','settings' => ['flex_direction' => 'column'],'elements' => $children]];
                 }
             }
             return ['name' => $name,'input' => $input,'elements' => $elements];
         }
-        if ($name === 'undo-document') {
+        if ($name === 'edit-widget') {
+            $state = self::state((int) $input['post_id']);
+            if (!hash_equals($state['version'], $input['version'])) {
+                self::deny('Read the current document before editing.', 'version_changed');
+            }
+            $elements = $state['elements'];
+            self::nodes($elements);
+            $edited = self::edit_widget($elements, $input);
+            self::nodes($elements);
+            if ($elements === $state['elements'] || strlen(self::encode([$elements, $state['settings']])) > self::MAX_BYTES) {
+                self::deny('Choose a different placement or a smaller change.', 'edit_target');
+            }
+            $plan = ['name' => $name, 'state' => $state, 'elements' => $elements, 'element_id' => $edited];
+        } elseif ($name === 'undo-document') {
             $row = Journal::get($input['operation_id']);
             $args = json_decode($row['args'] ?? '{}', true);
             $reply = json_decode($row['response'] ?? '{}', true);
@@ -575,7 +630,7 @@ final class Elementor
         try {
             $plan = self::prepare($name, $input);
             return ['state' => 'pending_approval','actions_used' => 0,'preview' => ['kind' => 'ability','title' => 'Elementor document change','name' => $name,
-                'description' => 'Only the selected document fields change. Shared global styles affect their referencing pages.','risk' => 'publish',
+                'description' => isset($plan['element_id']) ? 'One classic widget operation. Review the target, placement and selected content.' : 'Only the selected document fields change. Shared global styles affect their referencing pages.','risk' => 'publish',
                 'input' => self::encode($input),'post_id' => $plan['state']['id'] ?? null]];
         } catch (\Throwable$error) {
             return self::fail($name, true, $error);
@@ -638,19 +693,23 @@ final class Elementor
                         $document->set_is_saving($was);
                     }
                 }
-                if (isset($plan['elements']) && self::encode(json_decode(self::encode($normal), true)) !== self::encode($plan['elements'])) {
+                if (isset($plan['elements']) && !self::same_elements($plan['elements'], json_decode(self::encode($normal), true))) {
                     self::deny('Elementor would convert or remove stored widget data. Open and save it in the native editor first.');
                 }
-                // Recheck after native normalization/hooks, immediately before persistence.
+                $revision = isset($plan['element_id']) ? self::widget_revision($state) : 0;
+                // Recheck after native normalization and revision hooks, immediately before persistence.
                 if (self::state($id, isset($plan['settings']))['version'] !== $input['version']) {
                     self::deny('This document changed during preparation. Read it again.', 'version_changed');
                 }
+                self::editable_now($state);
                 Operations::$mutation_started = true;
                 if (!$document->save($payload)) {
                     self::deny('Elementor did not confirm the save. Check the document before retrying.', 'save_unconfirmed');
                 }
                 $saved = self::state($id, isset($plan['settings']));
-                if ($saved['post']->post_status !== $state['post']->post_status || (isset($plan['elements']) && self::encode($saved['elements']) !== self::encode($normal))) {
+                if ($saved['post']->post_status !== $state['post']->post_status
+                    || (isset($plan['element_id']) && ($saved['context'] !== $state['context'] || $saved['settings'] !== $state['settings']))
+                    || (isset($plan['elements']) && self::encode($saved['elements']) !== self::encode($normal))) {
                     self::deny('The native save differed from the prepared document. Review it in WordPress; do not repeat the change.', 'saved_content_changed');
                 }
                 if (isset($plan['settings'])) {
@@ -662,6 +721,12 @@ final class Elementor
                 }
                 $result = ['post_id' => $id,'status' => $saved['post']->post_status,'version' => $saved['version'],'undo' => $plan['undo'] ?? [],
                     'saved' => true,'native_cache_invalidated' => true,'frontend_verification' => 'not_performed','edit_url' => admin_url('post.php?post=' . $id . '&action=elementor')];
+            }
+            if (isset($plan['element_id'])) {
+                unset($result['undo']);
+                $result['element_id'] = $plan['element_id'];
+                $result['action'] = $input['action'];
+                $result['previous_revision_id'] = $revision && wp_get_post_revision($revision) ? $revision : null;
             }
             return ['state' => 'succeeded','actions_used' => 1,'result' => ['data_json' => self::encode($result)]];
         } catch (\Throwable$error) {

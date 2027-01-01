@@ -12,7 +12,7 @@ const copy = text => `<div class="snippet"><span>${esc(text)}</span>${button('co
 const tile = app => app ? `<span class="mark ${['chatgpt','claude','antigravity'].includes(app) ? app : 'other'}">${app === 'other' ? icon('screenoptions') : ''}</span>` : '';
 const row = (op, label, sub = '', end = '', app = '', extra = '') => `<button type="button" class="choice" data-do="${op}" ${extra}>${tile(app)}<span><strong>${label}</strong>${sub && `<small>${sub}</small>`}</span>${end ? `<span class="chip">${end}</span>` : icon('arrow-right-alt2')}</button>`;
 const help = () => ({
-    trusted: __('Can publish, edit plugins and delete content without asking each time.', 'gpt3-ai-content-generator'),
+    trusted: __('Can publish, edit plugins and delete content without WordPress approval. Your assistant may still ask you to confirm.', 'gpt3-ai-content-generator'),
     standard: __('Can write drafts and upload new images. Asks before publishing or changing existing content.', 'gpt3-ai-content-generator'),
     read_only: __('Can read your site. Cannot make changes.', 'gpt3-ai-content-generator'),
 });
@@ -22,7 +22,7 @@ export function setupLink(item) {
         const url = new URL(item.link);
         if (url.origin !== 'https://mcp.aipuffer.org' || url.pathname !== '/connect' || url.hash || url.username || url.password
             || !url.searchParams.get('ticket') || [...url.searchParams].length !== 1) return '';
-        if (['chatgpt','claude'].includes(item.app)) url.searchParams.set('launch', '1');
+        if (['chatgpt','claude','antigravity'].includes(item.app)) url.searchParams.set('launch', '1');
         else url.searchParams.set('surface', 'apps');
         return url.href;
     } catch { return ''; }
@@ -63,7 +63,7 @@ export function assistantScreen(model, ui, now) {
         const previous = permission && item.previous;
         const selected = permission ? (previous ? '' : item.level) : draft.level;
         return title(permission ? __('Change %s access', 'gpt3-ai-content-generator').replace('%s', name) : __('Assistant access', 'gpt3-ai-content-generator'),
-            previous ? __('Choose a level. Selecting Trusted removes the earlier approval prompts for supported changes.', 'gpt3-ai-content-generator') :
+            previous ? __('Choose a level. Selecting Trusted removes WordPress approval prompts for supported changes.', 'gpt3-ai-content-generator') :
                 permission ? __('Applies only to this connection.', 'gpt3-ai-content-generator') : __('These settings apply to the next connection.', 'gpt3-ai-content-generator')) +
             '<form data-access>' + group(Object.entries(levels).map(([key, label]) => `<label class="choice"><input type="radio" name="level" required value="${esc(key)}" ${selected === key ? 'checked' : ''}><span><strong>${esc(label)}</strong><small>${help()[key]}</small></span></label>`).join('')) +
             (permission ? `<p>${summary(item)}</p>` : `<label class="actor">${__('WordPress user', 'gpt3-ai-content-generator')}<select name="actor">${Object.entries(users).map(([key, label]) => `<option value="${esc(key)}" ${Number(key) === draft.actor ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select></label>`) +
@@ -78,20 +78,22 @@ export function assistantScreen(model, ui, now) {
         if (uncertain.has(id) || item.until <= now || !setupLink(item)) return title(__('Did approval go through?', 'gpt3-ai-content-generator'),
             __('Check this setup before starting another. If you need a new link, cancel this setup first.', 'gpt3-ai-content-generator')) + meta + actions(check, button('cancel', __('Cancel setup', 'gpt3-ai-content-generator'), 'quiet'));
         const chatgpt = item.app === 'chatgpt';
+        const desktop = item.app === 'antigravity';
         const cancel = button('cancel', __('Cancel setup', 'gpt3-ai-content-generator'), 'quiet');
-        if (page === 'manual') return title(__('Set up %s manually', 'gpt3-ai-content-generator').replace('%s', name)) +
+        if (page === 'manual' && !other && !desktop) return title(__('Set up %s manually', 'gpt3-ai-content-generator').replace('%s', name)) +
             `<ol><li>${chatgpt ? __('Open Plugins → Add → Add custom MCP server in ChatGPT.', 'gpt3-ai-content-generator') : __('Open Customize → Connectors → Add custom connector in Claude.', 'gpt3-ai-content-generator')}</li><li>${__('Enter AI Puffer, paste this server URL and keep OAuth.', 'gpt3-ai-content-generator')}</li></ol>` +
             copy(model.server) + '<p>' + __('Finish in this browser and choose Allow.', 'gpt3-ai-content-generator') + '</p>' + actions(button('wait', __('Back to setup', 'gpt3-ai-content-generator')), cancel);
         const slow = item.until - now <= 300;
-        const instruction = other ? __('Choose your app and follow its instructions.', 'gpt3-ai-content-generator') : chatgpt ?
+        const instruction = other ? __('Choose your app and follow its instructions.', 'gpt3-ai-content-generator') : desktop ?
+            __('In Antigravity, choose Add for AI Puffer and sign in.', 'gpt3-ai-content-generator') : chatgpt ?
             __('In ChatGPT, select Install plugin if prompted, then Connect.', 'gpt3-ai-content-generator') : __('Choose Connect in Claude and sign in.', 'gpt3-ai-content-generator');
         return title(other ? __('Connect another app', 'gpt3-ai-content-generator') : __('Connect %s', 'gpt3-ai-content-generator').replace('%s', name)) +
             `<div class="waiting"><strong>${__('Waiting for approval', 'gpt3-ai-content-generator')}</strong>${clock(item)}</div>` +
             (ui.blocked ? note(__('Your browser blocked the new tab. Use the button below to continue.', 'gpt3-ai-content-generator')) : '') +
-            `<ol><li>${instruction}</li><li>${__('Choose Allow when AI Puffer asks for access to this site.', 'gpt3-ai-content-generator')}</li></ol>` +
+            `<ol><li>${instruction}</li><li>${__('Choose Allow when AI Puffer asks for access to this site.', 'gpt3-ai-content-generator')}</li>${desktop ? `<li>${__('Copy the code, paste it under Accounts in Antigravity and select Submit.', 'gpt3-ai-content-generator')}</li>` : ''}</ol>` +
             actions(`<a class="primary" href="${esc(setupLink(item))}" target="_blank" rel="noopener noreferrer">${other ? __('Open app guide', 'gpt3-ai-content-generator') : __('Open %s', 'gpt3-ai-content-generator').replace('%s', name)}${icon('external')}</a>`, slow ? check : '') +
-            `<p class="hint">${slow ? __('Finish approval in this browser, then check here.', 'gpt3-ai-content-generator') : __('We’ll check automatically when you return.', 'gpt3-ai-content-generator')}</p>` +
-            `<div class="foot">${other ? '' : button('manual', __('Set up manually', 'gpt3-ai-content-generator'))}${cancel}</div>`;
+            `<p class="hint">${slow && !desktop ? __('Finish approval in this browser, then check here.', 'gpt3-ai-content-generator') : __('We’ll check automatically when you return.', 'gpt3-ai-content-generator')}</p>` +
+            `<div class="foot">${other || desktop ? '' : button('manual', __('Set up manually', 'gpt3-ai-content-generator'))}${cancel}</div>`;
     }
     switch (page) {
         case 'checking': return title(__('Checking your website…', 'gpt3-ai-content-generator')) + '<span class="loader"></span>';
@@ -101,7 +103,7 @@ export function assistantScreen(model, ui, now) {
         case 'add': return add();
         case 'manage': return title(name, summary(item)) +
             (item.target ? note(__('Confirming access', 'gpt3-ai-content-generator'), __('Waiting for confirmation of %s. The safer permissions stay in effect.', 'gpt3-ai-content-generator').replace('%s', esc(levels[item.target])), check) :
-                item.previous ? note(__('Previous approvals still apply', 'gpt3-ai-content-generator'), __('This earlier Trusted setup still asks before some changes. Saving Trusted again allows supported changes without asking.', 'gpt3-ai-content-generator')) : '') +
+                item.previous ? note(__('Previous approvals still apply', 'gpt3-ai-content-generator'), __('This earlier Trusted setup still asks before some changes. Saving Trusted again removes those WordPress prompts. Your assistant may still ask you to confirm.', 'gpt3-ai-content-generator')) : '') +
             group((unavailable ? '' : row('level', __('Safety level', 'gpt3-ai-content-generator'), esc(item.label))) +
             row('sample', __('Website activity', 'gpt3-ai-content-generator'), esc(item.used || __('No recent requests recorded', 'gpt3-ai-content-generator')))) +
             `<div class="foot">${button('remove', __('Disconnect %s', 'gpt3-ai-content-generator').replace('%s', name), 'quiet red')}</div>`;

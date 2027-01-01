@@ -11,7 +11,7 @@ $aipkit_setup = \WPAICG\Admin\Onboarding::view_data();
 // Match renderPower's initial state so resumed setup does not flash other paths.
 $aipkit_setup_state = \WPAICG\Admin\Onboarding::state();
 $aipkit_setup_saved_goals = (array) ($aipkit_setup_state['goals'] ?? []);
-$aipkit_setup_clients = \WPAICG\Mcp\Registry::WEB_ASSISTANTS;
+$aipkit_setup_clients = \WPAICG\Mcp\Registry::DIRECTORY_CLIENTS;
 $aipkit_setup_website = in_array('website', $aipkit_setup_saved_goals, true);
 $aipkit_setup_address_blocked = \WPAICG\Mcp\Settings::connection_issue() !== '';
 $aipkit_setup_connection_blocked = \WPAICG\Mcp\Settings::connection_blocked();

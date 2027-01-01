@@ -4,7 +4,7 @@ Tags: mcp, chatgpt, claude, chatbot, ai
 Requires at least: 6.0
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 2.5.53
+Stable tag: 2.5.54
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,10 +136,15 @@ The free edition's original JavaScript and CSS, build tools and instructions are
 
 == Upgrade Notice ==
 
-= 2.5.53 =
-Clearer explanations when WordPress can’t confirm an assistant’s change.
+= 2.5.54 =
+Connect Antigravity directly and edit more Elementor pages without saving them manually first.
 
 == Changelog ==
+
+= 2.5.54 =
+* Added a direct Antigravity setup option and clarified when assistants may ask for approval.
+* Fixed an issue that prevented assistants from editing some Elementor pages.
+* Edit text around existing shortcodes and ads, add or rearrange supported Elementor widgets, and move a standalone AdSense unit into an HTML widget.
 
 = 2.5.53 =
 * Improved reporting for unconfirmed website changes and unsupported post types.

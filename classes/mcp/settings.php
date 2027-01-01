@@ -466,10 +466,10 @@ final class Settings
                 // that comes first (Cloud, verify email). ?>
                 <p class="aipkit_usage_card_value aipkit_usage_card_value--offer"><?php echo esc_html(number_format_i18n(2000)); ?><span class="aipkit_usage_card_unit"><?php esc_html_e('free a month', 'gpt3-ai-content-generator'); ?></span></p>
                 <div class="aipkit_usage_stack is-empty" aria-hidden="true"></div>
-                <p class="aipkit_usage_card_meta"><?php esc_html_e('Ask ChatGPT or Claude to write drafts, update products or design pages.', 'gpt3-ai-content-generator'); ?></p>
+                <p class="aipkit_usage_card_meta"><?php esc_html_e('Ask your assistant to write drafts, update products or design pages.', 'gpt3-ai-content-generator'); ?></p>
                 <p role="status" aria-live="polite" data-website-usage-status></p>
                 <div class="aipkit_usage_card_foot">
-                    <?php foreach (Registry::WEB_ASSISTANTS as $hint => $name) : ?>
+                    <?php foreach (Registry::DIRECTORY_CLIENTS as $hint => $name) : ?>
                         <button type="button" class="aipkit_usage_card_action is-primary" data-aipkit-cloud-open="website" data-aipkit-website-start="<?php echo esc_attr($hint); ?>" aria-haspopup="dialog"><?php
                             /* translators: %s: assistant name. */
                             printf(esc_html__('Connect %s', 'gpt3-ai-content-generator'), esc_html($name));

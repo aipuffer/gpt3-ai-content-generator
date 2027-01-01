@@ -125,7 +125,7 @@ $aipkit_render_account_fields = static function (string $aipkit_cloud_notice = '
                     <div class="aipkit_cloud_hero_tile">
                         <strong><?php echo esc_html(number_format_i18n(2000)); ?></strong>
                         <span class="aipkit_cloud_hero_tile_label"><?php esc_html_e('website actions', 'gpt3-ai-content-generator'); ?></span>
-                        <span class="aipkit_cloud_hero_text"><?php esc_html_e('Use ChatGPT or Claude to read posts, write drafts and update your site.', 'gpt3-ai-content-generator'); ?></span>
+                        <span class="aipkit_cloud_hero_text"><?php esc_html_e('Use ChatGPT, Claude or Antigravity to read posts, write drafts and update your site.', 'gpt3-ai-content-generator'); ?></span>
                     </div>
                 </div>
                 <p class="aipkit_cloud_hero_text"><?php esc_html_e('Verify your email to receive free AI credits. Connect an assistant to start your monthly website actions.', 'gpt3-ai-content-generator'); ?></p>
